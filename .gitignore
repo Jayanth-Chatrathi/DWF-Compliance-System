@@ -1,0 +1,63 @@
+.env
+CLOUDCONVERT_API_KEY
+CLOUDCONVERT_ENDPOINT
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*.pyo
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Local analysis/editor artifacts
+.VSCodeCounter/
+.vscode/
+
+# Test and type checker caches
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Frontend artifacts and build
+frontend/node_modules/
+frontend/dist/
+frontend/build/
+frontend/.next/
+frontend/out/
+frontend/.turbo/
+.turbo/
+
+# CMake/build artifacts
+dwf_extractor_cpp/build/
+dwf_extractor_cpp/output/
+dwf_extractor_cpp/cmake_build_debug/
+
+# Runtime/output artifacts
+output/
+data/jobs/
+*.log
+logs/
+
+# Generated documentation (keep docs/ folder, exclude generated reports)
+docs/archived/
+
+# IDE/OS noise
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.swp
+*.swo
+*~
+.idea/
+*.iml

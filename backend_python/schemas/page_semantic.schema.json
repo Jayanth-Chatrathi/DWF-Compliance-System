@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dwf-compliance.local/schemas/page_semantic.schema.json",
+  "title": "Page Semantic Document",
+  "type": "object",
+  "required": ["page_count", "pages"],
+  "properties": {
+    "page_count": { "type": "integer", "minimum": 0 },
+    "pages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["page_id", "entities", "entity_counts"],
+        "properties": {
+          "page_id": { "type": "string" },
+          "page_name": { "type": ["string", "null"] },
+          "bounding_box": {
+            "type": ["object", "null"],
+            "properties": {
+              "min_x": { "type": "number" },
+              "min_y": { "type": "number" },
+              "max_x": { "type": "number" },
+              "max_y": { "type": "number" }
+            },
+            "required": ["min_x", "min_y", "max_x", "max_y"],
+            "additionalProperties": true
+          },
+          "entity_counts": {
+            "type": "object",
+            "additionalProperties": { "type": "integer", "minimum": 0 }
+          },
+          "entities": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "primitive_type", "geometry", "source"],
+              "properties": {
+                "id": { "type": "string" },
+                "primitive_type": { "type": "string" },
+                "geometry": { "type": "object" },
+                "properties": { "type": "object" },
+                "relationships": { "type": "object" },
+                "source": {
+                  "type": "object",
+                  "properties": {
+                    "dxf_handle": { "type": ["string", "null"] },
+                    "original_layer": { "type": ["string", "null"] },
+                    "original_entity_type": { "type": ["string", "null"] },
+                    "source_page": { "type": ["string", "null"] }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}

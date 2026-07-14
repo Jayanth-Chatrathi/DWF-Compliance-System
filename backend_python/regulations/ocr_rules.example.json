@@ -1,0 +1,14 @@
+{
+  "source": {
+    "language": "ar",
+    "origin": "ocr-extraction",
+    "note": "Example OCR-derived thresholds for compliance overrides"
+  },
+  "thresholds": {
+    "corridor_min_width": 1400,
+    "door_min_width": 950,
+    "minimum_exit_count": 1,
+    "accessibility_clearance": 1500,
+    "required_room_keywords": ["corridor", "hall", "lobby", "room"]
+  }
+}

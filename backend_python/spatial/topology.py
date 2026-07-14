@@ -1,0 +1,118 @@
+"""Phase 17 spatial and topological understanding pipeline."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Dict, List
+
+from entity_store.cache import EntityRegistryCache
+
+from .graph import build_wall_graph
+from .rooms import detect_openings, detect_rooms, detect_spatial_containment
+
+
+def build_spatial_model(
+    page_semantic_path: Path,
+    output_path: Path,
+    debug_output_path: Path,
+    entity_registry_path: Path | None = None,
+) -> Dict[str, Any]:
+    payload = json.loads(page_semantic_path.read_text(encoding="utf-8"))
+    entities = _flatten_entities(payload, page_semantic_path, entity_registry_path=entity_registry_path)
+
+    wall_graph = build_wall_graph(entities)
+    rooms, room_polygons = detect_rooms(wall_graph)
+    openings = detect_openings(entities, wall_graph.get("wall_segments", []))
+    containment = detect_spatial_containment(rooms, room_polygons, entities)
+
+    model = {
+        "source": str(page_semantic_path),
+        "entity_registry": str(entity_registry_path) if entity_registry_path else payload.get("entity_registry"),
+        "wall_network": {
+            "nodes": wall_graph.get("nodes", []),
+            "edges": wall_graph.get("edges", []),
+            "networks": wall_graph.get("components", []),
+        },
+        "rooms": rooms,
+        "openings": openings,
+        "spatial_containment": containment,
+        "summary": {
+            "wall_node_count": len(wall_graph.get("nodes", [])),
+            "wall_edge_count": len(wall_graph.get("edges", [])),
+            "wall_network_count": len(wall_graph.get("components", [])),
+            "room_count": len(rooms),
+            "opening_count": len(openings),
+        },
+    }
+
+    debug = {
+        "relationships": {
+            "wall_graph": wall_graph,
+            "room_polygons": room_polygons,
+            "openings": openings,
+            "containment": containment,
+        }
+    }
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    debug_output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    output_path.write_text(json.dumps(model, indent=2), encoding="utf-8")
+    debug_output_path.write_text(json.dumps(debug, indent=2), encoding="utf-8")
+    return model
+
+
+def _flatten_entities(
+    payload: Dict[str, Any],
+    page_semantic_path: Path,
+    entity_registry_path: Path | None = None,
+) -> List[Dict[str, Any]]:
+    entities: List[Dict[str, Any]] = []
+
+    if isinstance(payload.get("pages"), list) and payload["pages"] and isinstance(payload["pages"][0], dict):
+        first_page = payload["pages"][0]
+        if isinstance(first_page.get("entity_ids"), list):
+            registry_raw = str(payload.get("entity_registry") or "")
+            registry_ref = entity_registry_path or (Path(registry_raw) if registry_raw else None)
+            if registry_ref is None:
+                return entities
+            if not registry_ref.is_absolute():
+                registry_ref = page_semantic_path.parent / registry_ref
+            cache = EntityRegistryCache()
+            registry = cache.load(registry_ref)
+            for page in payload["pages"]:
+                page_id = page.get("page_id")
+                for entity_id in page.get("entity_ids", []):
+                    resolved = registry.get(str(entity_id))
+                    if resolved is None:
+                        continue
+                    flat = {
+                        "id": resolved.get("entity_id"),
+                        "primitive_type": resolved.get("entity_type"),
+                        "geometry": dict(resolved.get("geometry") or {}),
+                        "properties": dict(resolved.get("properties") or {}),
+                        "source": {
+                            "original_layer": resolved.get("layer"),
+                            **dict(resolved.get("provenance") or {}),
+                        },
+                        "page_id": page_id,
+                    }
+                    entities.append(flat)
+            return entities
+
+    if isinstance(payload.get("pages"), list):
+        for page in payload["pages"]:
+            page_id = page.get("page_id")
+            for entity in page.get("entities", []):
+                flat = dict(entity)
+                flat.setdefault("page_id", page_id)
+                entities.append(flat)
+        return entities
+
+    if isinstance(payload.get("entities"), list):
+        for entity in payload["entities"]:
+            entities.append(dict(entity))
+        return entities
+
+    return entities

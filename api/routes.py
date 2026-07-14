@@ -1,0 +1,462 @@
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+import uuid
+from datetime import UTC, datetime
+from json import JSONDecodeError
+from json import JSONDecoder
+from pathlib import Path
+from typing import Any, Dict
+
+from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+CORE_BACKEND_DIR = ROOT_DIR / "backend_python"
+if str(CORE_BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(CORE_BACKEND_DIR))
+
+from process_dwf import process_dwf as run_full_pipeline
+from query.engine import CADQueryEngine
+
+from .models import (
+    EventLogResponse,
+    ProcessResponse,
+    QueryRequest,
+    QueryResponse,
+    ResultsResponse,
+    StatusResponse,
+    UploadResponse,
+)
+
+JOBS_DIR = ROOT_DIR / "data" / "jobs"
+DEFAULT_DOMAIN_PROFILE = os.getenv("DWF_DOMAIN_PROFILE", "building")
+
+router = APIRouter()
+_status_lock = threading.Lock()
+
+
+def _job_dir(job_id: str) -> Path:
+    return JOBS_DIR / job_id
+
+
+def _status_path(job_id: str) -> Path:
+    return _job_dir(job_id) / "status.json"
+
+
+def _event_log_path(job_id: str) -> Path:
+    return _job_dir(job_id) / "events.json"
+
+
+def _write_json(path: Path, payload: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = json.dumps(payload, indent=2)
+
+    # Windows can transiently reject atomic replace when another process holds
+    # a read handle. Retry with short backoff, then fall back to direct write.
+    for attempt in range(5):
+        tmp = path.with_suffix(path.suffix + f".tmp.{uuid.uuid4().hex}")
+        try:
+            tmp.write_text(content, encoding="utf-8")
+            os.replace(str(tmp), str(path))
+            return
+        except PermissionError:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+            time.sleep(0.03 * (attempt + 1))
+
+    path.write_text(content, encoding="utf-8")
+
+
+def _read_json(path: Path) -> Dict[str, Any]:
+    raw = path.read_text(encoding="utf-8")
+    try:
+        payload = json.loads(raw)
+        if isinstance(payload, dict):
+            return payload
+        return {}
+    except JSONDecodeError:
+        recovered = _recover_last_json_object(raw)
+        if recovered is not None:
+            # Heal malformed files (e.g., concatenated writes) to avoid repeated failures.
+            _write_json(path, recovered)
+            return recovered
+        raise
+
+
+def _recover_last_json_object(raw: str) -> Dict[str, Any] | None:
+    decoder = JSONDecoder()
+    idx = 0
+    length = len(raw)
+    candidates: list[Dict[str, Any]] = []
+
+    while idx < length:
+        while idx < length and raw[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+
+        try:
+            obj, end = decoder.raw_decode(raw, idx)
+            if isinstance(obj, dict):
+                candidates.append(obj)
+            idx = end
+            continue
+        except JSONDecodeError:
+            next_start = raw.find("{", idx + 1)
+            if next_start < 0:
+                break
+            idx = next_start
+
+    if not candidates:
+        return None
+
+    for candidate in reversed(candidates):
+        if isinstance(candidate.get("events"), list):
+            return candidate
+    return candidates[-1]
+
+
+def _set_status(job_id: str, status: str, progress: int, stage: str, errors: list[str] | None = None) -> None:
+    _set_status_internal(job_id, status, progress, stage, errors=errors, log_event=True)
+
+
+def _set_status_internal(
+    job_id: str,
+    status: str,
+    progress: int,
+    stage: str,
+    errors: list[str] | None = None,
+    log_event: bool = True,
+) -> None:
+    with _status_lock:
+        payload = {
+            "job_id": job_id,
+            "status": status,
+            "progress": progress,
+            "stage": stage,
+            "errors": errors or [],
+        }
+        _write_json(_status_path(job_id), payload)
+
+    if log_event:
+        level = "error" if status == "failed" else "info"
+        message = f"{status.upper()}: {stage} ({progress}%)"
+        details: Dict[str, Any] = {}
+        if errors:
+            details["errors"] = list(errors)
+        _append_event(job_id, level=level, message=message, status=status, progress=progress, stage=stage, details=details)
+
+
+def _append_event(
+    job_id: str,
+    level: str,
+    message: str,
+    status: str | None = None,
+    progress: int | None = None,
+    stage: str | None = None,
+    details: Dict[str, Any] | None = None,
+) -> None:
+    details = details or {}
+    path = _event_log_path(job_id)
+    with _status_lock:
+        if path.exists():
+            try:
+                payload = _read_json(path)
+            except JSONDecodeError:
+                payload = {"job_id": job_id, "events": []}
+            events = payload.get("events", [])
+            if not isinstance(events, list):
+                events = []
+        else:
+            events = []
+
+        seq = len(events) + 1
+        events.append(
+            {
+                "seq": seq,
+                "timestamp": datetime.now(UTC).isoformat(),
+                "level": level,
+                "message": message,
+                "status": status,
+                "progress": progress,
+                "stage": stage,
+                "details": details,
+            }
+        )
+        _write_json(path, {"job_id": job_id, "events": events})
+
+
+def _read_events(job_id: str, since: int = 0, limit: int = 200) -> Dict[str, Any]:
+    path = _event_log_path(job_id)
+    if not path.exists():
+        return {"job_id": job_id, "events": []}
+
+    payload = _read_json(path)
+    events = payload.get("events", [])
+    if not isinstance(events, list):
+        events = []
+
+    filtered = [evt for evt in events if int(evt.get("seq", 0)) > since]
+    if limit > 0:
+        filtered = filtered[-limit:]
+    return {"job_id": job_id, "events": filtered}
+
+
+def _collect_extracted_info(job_id: str, job_dir: Path) -> Dict[str, Any]:
+    file_map = {
+        "dxf_semantic": job_dir / "dxf_semantic.json",
+        "entity_registry": job_dir / "entity_registry.json",
+        "cad_model": job_dir / "cad_model.json",
+        "relation_graph": job_dir / "relation_graph.json",
+        "page_semantic": job_dir / "semantic" / "page_semantic.json",
+        "building_spatial_model": job_dir / "building_spatial_model.json",
+        "building_knowledge_model": job_dir / "building_knowledge_model.json",
+        "knowledge_graph": job_dir / "knowledge_graph.json",
+        "compliance_report": job_dir / "compliance_report.json",
+        "processing_report": job_dir / "processing_report.json",
+        "run_manifest": job_dir / "run_manifest.json",
+    }
+
+    extracted: Dict[str, Any] = {
+        "job_id": job_id,
+        "generated_files": {},
+        "missing_files": [],
+        "data": {},
+    }
+
+    for key, path in file_map.items():
+        extracted["generated_files"][key] = str(path)
+        if path.exists():
+            extracted["data"][key] = _read_json(path)
+        else:
+            extracted["missing_files"].append(path.name)
+
+    output_path = job_dir / "extracted_info.json"
+    _write_json(output_path, extracted)
+    return extracted
+
+
+def _has_ready_results(job_dir: Path) -> bool:
+    report_path = job_dir / "processing_report.json"
+    semantic_path = job_dir / "dxf_semantic.json"
+    cad_model_path = job_dir / "cad_model.json"
+
+    if not (report_path.exists() and semantic_path.exists() and cad_model_path.exists()):
+        return False
+
+    try:
+        report_payload = _read_json(report_path)
+    except JSONDecodeError:
+        return False
+
+    conversion_status = str(report_payload.get("conversion_status") or "")
+    errors = report_payload.get("errors") or []
+    return conversion_status == "completed" and not errors
+
+
+def _ensure_terminal_status(job_id: str, current: Dict[str, Any]) -> Dict[str, Any]:
+    status = str(current.get("status") or "")
+    progress = int(current.get("progress") or 0)
+    stage = str(current.get("stage") or "")
+
+    if status != "processing" or progress < 100 or stage != "Complete":
+        return current
+
+    job_dir = _job_dir(job_id)
+    if not _has_ready_results(job_dir):
+        return current
+
+    healed = {
+        "job_id": job_id,
+        "status": "completed",
+        "progress": 100,
+        "stage": "Complete",
+        "errors": [],
+    }
+    _set_status_internal(job_id, "completed", 100, "Complete", errors=[], log_event=False)
+    return healed
+
+
+def _run_pipeline(job_id: str) -> None:
+    job_dir = _job_dir(job_id)
+    input_path = job_dir / "input.dwf"
+
+    try:
+        _append_event(job_id, level="info", message="Starting full extraction pipeline", stage="Pipeline")
+        _set_status(job_id, "processing", 20, "Running full extraction pipeline")
+
+        def _progress(stage: str, message: str, progress: int | None, details: Dict[str, Any]) -> None:
+            p = progress if isinstance(progress, int) else None
+            if p is not None and not (p >= 100 and stage == "Complete"):
+                _set_status_internal(job_id, "processing", p, stage, log_event=False)
+            _append_event(
+                job_id,
+                level="info",
+                message=message,
+                status="processing",
+                progress=p,
+                stage=stage,
+                details=details,
+            )
+
+        report = run_full_pipeline(
+            dwf_path=input_path,
+            output_dir=job_dir,
+            domain_profile=DEFAULT_DOMAIN_PROFILE,
+            progress_callback=_progress,
+        )
+
+        errors = report.get("errors", [])
+        conversion_status = str(report.get("conversion_status") or "")
+        if errors or conversion_status != "completed":
+            failure_reasons = [str(e) for e in errors]
+            if conversion_status != "completed" and not failure_reasons:
+                failure_reasons.append(f"Pipeline did not complete conversion (status={conversion_status or 'unknown'})")
+            _set_status(job_id, "failed", 100, "Failed", errors=failure_reasons)
+            return
+
+        _set_status(job_id, "processing", 95, "Aggregating extracted JSON outputs")
+        _collect_extracted_info(job_id, job_dir)
+        _append_event(job_id, level="info", message="Extracted info JSON generated", stage="Aggregation")
+        _set_status(job_id, "completed", 100, "Complete")
+
+    except Exception as exc:  # noqa: BLE001
+        _set_status(job_id, "failed", 100, "Failed", errors=[str(exc)])
+
+
+@router.post("/upload", response_model=UploadResponse)
+async def upload(file: UploadFile = File(...)) -> UploadResponse:
+    filename = file.filename or ""
+    if not filename.lower().endswith(".dwf"):
+        raise HTTPException(status_code=400, detail="Only .dwf files are supported")
+
+    job_id = uuid.uuid4().hex[:8]
+    job_dir = _job_dir(job_id)
+    job_dir.mkdir(parents=True, exist_ok=True)
+    input_path = job_dir / "input.dwf"
+
+    with input_path.open("wb") as out:
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+
+    _set_status(job_id, "uploaded", 0, "Uploading")
+    _append_event(job_id, level="info", message=f"Uploaded file: {filename}", stage="Upload", details={"filename": filename})
+    return UploadResponse(job_id=job_id, status="uploaded")
+
+
+@router.post("/process/{job_id}", response_model=ProcessResponse)
+def process(job_id: str, background_tasks: BackgroundTasks) -> ProcessResponse:
+    job_dir = _job_dir(job_id)
+    if not job_dir.exists() or not (job_dir / "input.dwf").exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    current = _read_json(_status_path(job_id)) if _status_path(job_id).exists() else {}
+    if current.get("status") == "processing":
+        return ProcessResponse(job_id=job_id, status="processing")
+
+    _set_status(job_id, "processing", 10, "Uploading")
+    _append_event(job_id, level="info", message="Process request accepted", stage="Queue")
+    background_tasks.add_task(_run_pipeline, job_id)
+    return ProcessResponse(job_id=job_id, status="processing")
+
+
+@router.get("/status/{job_id}", response_model=StatusResponse)
+def status(job_id: str) -> StatusResponse:
+    status_file = _status_path(job_id)
+    if not status_file.exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    payload = _read_json(status_file)
+    payload = _ensure_terminal_status(job_id, payload)
+    return StatusResponse(**payload)
+
+
+@router.get("/results/{job_id}", response_model=ResultsResponse)
+def results(job_id: str) -> ResultsResponse:
+    job_dir = _job_dir(job_id)
+    status_file = _status_path(job_id)
+    if not job_dir.exists() or not status_file.exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    current = _read_json(status_file)
+    current = _ensure_terminal_status(job_id, current)
+    if current.get("status") != "completed":
+        raise HTTPException(status_code=409, detail="Results are not ready")
+
+    semantic_path = job_dir / "dxf_semantic.json"
+    cad_model_path = job_dir / "cad_model.json"
+    report_path = job_dir / "processing_report.json"
+    extracted_info_path = job_dir / "extracted_info.json"
+    manifest_path = job_dir / "run_manifest.json"
+
+    missing = [
+        p.name for p in [semantic_path, cad_model_path, report_path] if not p.exists()
+    ]
+    if missing:
+        raise HTTPException(status_code=500, detail=f"Missing output files: {', '.join(missing)}")
+
+    extracted_info = _read_json(extracted_info_path) if extracted_info_path.exists() else _collect_extracted_info(job_id, job_dir)
+    
+    # Load manifest if available (for determinism tracking)
+    run_manifest = None
+    if manifest_path.exists():
+        try:
+            run_manifest = _read_json(manifest_path)
+        except JSONDecodeError:
+            pass
+
+    return ResultsResponse(
+        job_id=job_id,
+        dxf_semantic=_read_json(semantic_path),
+        cad_model=_read_json(cad_model_path),
+        processing_report=_read_json(report_path),
+        extracted_info=extracted_info,
+        run_manifest=run_manifest,
+    )
+
+
+@router.get("/events/{job_id}", response_model=EventLogResponse)
+def events(job_id: str, since: int = 0, limit: int = 200) -> EventLogResponse:
+    job_dir = _job_dir(job_id)
+    status_file = _status_path(job_id)
+    if not job_dir.exists() or not status_file.exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    payload = _read_events(job_id, since=max(0, since), limit=max(1, min(limit, 1000)))
+    return EventLogResponse(**payload)
+
+
+@router.post("/query/{job_id}", response_model=QueryResponse)
+def query(job_id: str, request: QueryRequest) -> QueryResponse:
+    job_dir = _job_dir(job_id)
+    status_file = _status_path(job_id)
+    if not job_dir.exists() or not status_file.exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    current = _read_json(status_file)
+    if current.get("status") != "completed":
+        raise HTTPException(status_code=409, detail="Query is available only after processing completes")
+
+    registry_path = job_dir / "entity_registry.json"
+    knowledge_graph_path = job_dir / "knowledge_graph.json"
+    missing = [
+        path.name
+        for path in (registry_path, knowledge_graph_path)
+        if not path.exists()
+    ]
+    if missing:
+        raise HTTPException(status_code=500, detail=f"Missing query artifacts: {', '.join(missing)}")
+
+    engine = CADQueryEngine(entity_registry_path=registry_path, knowledge_graph_path=knowledge_graph_path)
+    result = engine.execute(request.query)
+    return QueryResponse(job_id=job_id, **result)

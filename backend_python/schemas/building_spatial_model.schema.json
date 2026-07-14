@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dwf-compliance.local/schemas/building_spatial_model.schema.json",
+  "title": "Building Spatial Model",
+  "type": "object",
+  "required": ["source", "wall_network", "rooms", "openings", "spatial_containment", "summary"],
+  "properties": {
+    "source": { "type": "string" },
+    "wall_network": {
+      "type": "object",
+      "required": ["nodes", "edges", "networks"],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "point"],
+            "properties": {
+              "id": { "type": "string" },
+              "point": {
+                "type": "array",
+                "prefixItems": [{ "type": "number" }, { "type": "number" }],
+                "minItems": 2,
+                "maxItems": 2
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "wall_id", "start_node", "end_node"],
+            "properties": {
+              "id": { "type": "string" },
+              "wall_id": { "type": "string" },
+              "start_node": { "type": "string" },
+              "end_node": { "type": "string" },
+              "length": { "type": "number" }
+            },
+            "additionalProperties": true
+          }
+        },
+        "networks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "wall_ids"],
+            "properties": {
+              "id": { "type": "string" },
+              "wall_ids": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "rooms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "boundary", "area", "centroid"],
+        "properties": {
+          "id": { "type": "string" },
+          "boundary": { "type": "array", "items": { "type": "string" } },
+          "area": { "type": "number" },
+          "centroid": {
+            "type": "array",
+            "prefixItems": [{ "type": "number" }, { "type": "number" }],
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "page_id": { "type": ["string", "null"] }
+        },
+        "additionalProperties": true
+      }
+    },
+    "openings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["entity_id", "type", "wall_id"],
+        "properties": {
+          "entity_id": { "type": "string" },
+          "type": { "type": "string", "enum": ["door", "window"] },
+          "wall_id": { "type": "string" },
+          "distance": { "type": "number" },
+          "page_id": { "type": ["string", "null"] }
+        },
+        "additionalProperties": true
+      }
+    },
+    "spatial_containment": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["room_id", "contains"],
+        "properties": {
+          "room_id": { "type": "string" },
+          "contains": {
+            "type": "object",
+            "required": ["doors", "windows", "furniture", "symbols"],
+            "properties": {
+              "doors": { "type": "array", "items": { "type": "string" } },
+              "windows": { "type": "array", "items": { "type": "string" } },
+              "furniture": { "type": "array", "items": { "type": "string" } },
+              "symbols": { "type": "array", "items": { "type": "string" } }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["wall_node_count", "wall_edge_count", "wall_network_count", "room_count", "opening_count"],
+      "properties": {
+        "wall_node_count": { "type": "integer", "minimum": 0 },
+        "wall_edge_count": { "type": "integer", "minimum": 0 },
+        "wall_network_count": { "type": "integer", "minimum": 0 },
+        "room_count": { "type": "integer", "minimum": 0 },
+        "opening_count": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

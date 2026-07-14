@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dwf-compliance.local/schemas/regulation_rules.schema.json",
+  "title": "OCR Regulation Rules",
+  "description": "External regulation thresholds extracted from OCR (including Arabic-source documents).",
+  "type": "object",
+  "properties": {
+    "source": {
+      "type": "object",
+      "properties": {
+        "language": { "type": "string" },
+        "origin": { "type": "string" },
+        "note": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "thresholds": {
+      "type": "object",
+      "properties": {
+        "corridor_min_width": { "type": "number" },
+        "door_min_width": { "type": "number" },
+        "accessibility_clearance": { "type": "number" },
+        "minimum_exit_count": { "type": "integer", "minimum": 0 },
+        "required_room_keywords": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": true
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "description": { "type": "string" },
+          "parameters": { "type": "object" }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}
