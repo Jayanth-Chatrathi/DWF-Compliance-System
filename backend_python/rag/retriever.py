@@ -1,0 +1,51 @@
+"""Hybrid (BM25 + vector) retriever against a job's Weaviate collection."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+from weaviate.classes.query import MetadataQuery
+
+from .embedder import OpenAIEmbedder
+from .store import WeaviateStore, _collection_name, get_client
+
+
+class HybridRetriever:
+    def __init__(self, job_id: str, top_k: int = 8, alpha: float = 0.5) -> None:
+        self.job_id = job_id
+        self.top_k = top_k
+        self.alpha = alpha  # 0 = pure BM25, 1 = pure vector
+        self._embedder = OpenAIEmbedder()
+
+    def retrieve(self, question: str) -> List[Dict[str, Any]]:
+        query_vector = self._embedder.embed_query(question)
+        name = _collection_name(self.job_id)
+
+        with get_client() as client:
+            if not client.collections.exists(name):
+                return []
+
+            results = client.collections.get(name).query.hybrid(
+                query=question,
+                vector=query_vector,
+                alpha=self.alpha,
+                limit=self.top_k,
+                return_metadata=MetadataQuery(score=True),
+                return_properties=[
+                    "text", "chunk_type", "page_id",
+                    "entity_id", "rule_id", "status",
+                ],
+            )
+
+        return [
+            {
+                "text":       obj.properties.get("text", ""),
+                "chunk_type": obj.properties.get("chunk_type", ""),
+                "page_id":    obj.properties.get("page_id", ""),
+                "entity_id":  obj.properties.get("entity_id", ""),
+                "rule_id":    obj.properties.get("rule_id", ""),
+                "status":     obj.properties.get("status", ""),
+                "score":      obj.metadata.score if obj.metadata else 0.0,
+            }
+            for obj in results.objects
+        ]

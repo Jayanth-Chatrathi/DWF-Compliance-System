@@ -23,10 +23,14 @@ from process_dwf import process_dwf as run_full_pipeline
 from query.engine import CADQueryEngine
 
 from .models import (
+    ChatRequest,
+    ChatResponse,
+    ChatSource,
     EventLogResponse,
     ProcessResponse,
     QueryRequest,
     QueryResponse,
+    RAGStatusResponse,
     ResultsResponse,
     StatusResponse,
     UploadResponse,
@@ -41,6 +45,17 @@ _status_lock = threading.Lock()
 
 def _job_dir(job_id: str) -> Path:
     return JOBS_DIR / job_id
+
+
+def _rag_status_path(job_id: str) -> Path:
+    return _job_dir(job_id) / "rag_status.json"
+
+
+def _update_rag_status(job_id: str, status: str, chunk_count: int = 0, error: str | None = None) -> None:
+    payload: Dict[str, Any] = {"status": status, "chunk_count": chunk_count}
+    if error:
+        payload["error"] = error
+    _write_json(_rag_status_path(job_id), payload)
 
 
 def _status_path(job_id: str) -> Path:
@@ -327,6 +342,26 @@ def _run_pipeline(job_id: str) -> None:
         _append_event(job_id, level="info", message="Extracted info JSON generated", stage="Aggregation")
         _set_status(job_id, "completed", 100, "Complete")
 
+        # RAG ingestion — runs after pipeline completes; failure is non-fatal
+        try:
+            from rag.ingester import RAGIngester
+            _update_rag_status(job_id, "ingesting")
+            _append_event(job_id, level="info", message="Starting RAG ingestion", stage="RAG")
+            chunk_count = RAGIngester(job_id, job_dir).ingest()
+            _update_rag_status(job_id, "ready", chunk_count=chunk_count)
+            _append_event(
+                job_id, level="info",
+                message=f"RAG ingestion complete: {chunk_count} chunks indexed",
+                stage="RAG",
+            )
+        except Exception as rag_exc:  # noqa: BLE001
+            _update_rag_status(job_id, "failed", error=str(rag_exc))
+            _append_event(
+                job_id, level="warning",
+                message=f"RAG ingestion failed (pipeline still succeeded): {rag_exc}",
+                stage="RAG",
+            )
+
     except Exception as exc:  # noqa: BLE001
         _set_status(job_id, "failed", 100, "Failed", errors=[str(exc)])
 
@@ -434,6 +469,61 @@ def events(job_id: str, since: int = 0, limit: int = 200) -> EventLogResponse:
 
     payload = _read_events(job_id, since=max(0, since), limit=max(1, min(limit, 1000)))
     return EventLogResponse(**payload)
+
+
+@router.get("/rag/status/{job_id}", response_model=RAGStatusResponse)
+def rag_status(job_id: str) -> RAGStatusResponse:
+    if not _job_dir(job_id).exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+    path = _rag_status_path(job_id)
+    if not path.exists():
+        return RAGStatusResponse(job_id=job_id, status="not_started")
+    payload = _read_json(path)
+    return RAGStatusResponse(
+        job_id=job_id,
+        status=payload.get("status", "not_started"),
+        chunk_count=int(payload.get("chunk_count") or 0),
+        error=payload.get("error"),
+    )
+
+
+@router.post("/chat/{job_id}", response_model=ChatResponse)
+def chat(job_id: str, request: ChatRequest) -> ChatResponse:
+    job_dir = _job_dir(job_id)
+    if not job_dir.exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    rag_path = _rag_status_path(job_id)
+    if not rag_path.exists():
+        raise HTTPException(status_code=503, detail="RAG index not ready — job may still be processing")
+    rag_payload = _read_json(rag_path)
+    if rag_payload.get("status") != "ready":
+        raise HTTPException(
+            status_code=503,
+            detail=f"RAG index status: {rag_payload.get('status', 'unknown')}",
+        )
+
+    from rag.engine import RAGEngine
+    history = [{"role": m.role, "content": m.content} for m in request.history]
+    result = RAGEngine(job_id, job_dir).query(request.message, history=history)
+
+    sources = [
+        ChatSource(
+            chunk_type=s["chunk_type"],
+            entity_id=s.get("entity_id"),
+            page_id=s.get("page_id"),
+            rule_id=s.get("rule_id"),
+            text_snippet=s["text_snippet"],
+            score=s.get("score", 0.0),
+        )
+        for s in result["sources"]
+    ]
+    return ChatResponse(
+        job_id=job_id,
+        answer=result["answer"],
+        sources=sources,
+        model=result["model"],
+    )
 
 
 @router.post("/query/{job_id}", response_model=QueryResponse)

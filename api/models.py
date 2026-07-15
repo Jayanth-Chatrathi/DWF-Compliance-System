@@ -4,6 +4,8 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+RAGState = Literal["not_started", "ingesting", "ready", "failed"]
+
 JobState = Literal[
     "uploaded",
     "processing",
@@ -66,3 +68,38 @@ class QueryResponse(BaseModel):
     count: int = Field(ge=0)
     results: List[Dict[str, Any]] = Field(default_factory=list)
     stats: Dict[str, Any] = Field(default_factory=dict)
+
+
+# ── RAG / Chat ────────────────────────────────────────────────────────────────
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    history: List[ChatMessage] = Field(default_factory=list)
+
+
+class ChatSource(BaseModel):
+    chunk_type: str
+    entity_id: Optional[str] = None
+    page_id: Optional[str] = None
+    rule_id: Optional[str] = None
+    text_snippet: str
+    score: float = 0.0
+
+
+class ChatResponse(BaseModel):
+    job_id: str
+    answer: str
+    sources: List[ChatSource] = Field(default_factory=list)
+    model: str
+
+
+class RAGStatusResponse(BaseModel):
+    job_id: str
+    status: RAGState
+    chunk_count: int = 0
+    error: Optional[str] = None
