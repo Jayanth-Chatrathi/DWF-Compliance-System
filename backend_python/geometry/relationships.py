@@ -28,7 +28,8 @@ _TYPE_TO_KEYS = {
 
 def apply_relationships(
     entities: List[Dict[str, Any]],
-    endpoint_tolerance: float = 1e-6,
+    # See relations.engine.RelationEngine for why 1e-3 (not 1e-6) is the default.
+    endpoint_tolerance: float = 1e-3,
     angular_tolerance_deg: float = 5.0,
     nearby_distance: float = 500.0,
     spatial_index_backend: str | None = None,

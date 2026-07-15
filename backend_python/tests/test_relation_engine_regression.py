@@ -72,7 +72,7 @@ class _LegacyReferenceEngine:
 
         checks = [
             ("CONNECTED", evaluate_connected(a, b, self.endpoint_tolerance)),
-            ("INTERSECTS", evaluate_intersects(a_bounds, b_bounds)),
+            ("INTERSECTS", evaluate_intersects(a, b, a_bounds, b_bounds)),
             ("PARALLEL", evaluate_parallel(a, b, self.angular_tolerance_deg)),
             ("PERPENDICULAR", evaluate_perpendicular(a, b, self.angular_tolerance_deg)),
             ("NEAR", evaluate_near(a, b, self.nearby_distance)),

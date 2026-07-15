@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -12,6 +13,8 @@ from .models import (
     KnowledgePage,
     KnowledgeRoom,
 )
+
+LOGGER = logging.getLogger(__name__)
 
 
 def build_knowledge_model(
@@ -33,6 +36,7 @@ def build_knowledge_model(
         registry_ref = page_semantic_path.parent / registry_ref
 
     registry_entities: Dict[str, Dict[str, Any]] = {}
+    registry_load_warning: str | None = None
     if registry_ref is not None and registry_ref.exists():
         try:
             registry_payload = json.loads(registry_ref.read_text(encoding="utf-8"))
@@ -42,7 +46,14 @@ def build_knowledge_model(
                 entity_id = str(raw.get("entity_id") or "")
                 if entity_id:
                     registry_entities[entity_id] = raw
-        except Exception:
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError, TypeError, AttributeError, KeyError) as exc:
+            # A failed registry load silently emptied `registry_entities` here with
+            # no log and no visible warning - downstream room/door/window lookups
+            # would then all miss, and compliance rules would report
+            # NOT_APPLICABLE/WARNING with no indication the *real* cause was a
+            # corrupt/unreadable registry file rather than missing source data.
+            LOGGER.warning("Failed to load entity registry from %s: %s", registry_ref, exc)
+            registry_load_warning = f"Failed to load entity registry from {registry_ref}: {exc}"
             registry_entities = {}
 
     pages_by_id: Dict[str, Dict[str, Any]] = {}
@@ -138,6 +149,8 @@ def build_knowledge_model(
     )
 
     model_dict = building_model.to_dict()
+    if registry_load_warning:
+        model_dict.setdefault("warnings", []).append(registry_load_warning)
 
     graph = CADKnowledgeGraph()
     building_id = str(model_dict.get("building", {}).get("id") or "building_001")

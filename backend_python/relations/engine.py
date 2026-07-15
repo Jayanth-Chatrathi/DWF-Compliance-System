@@ -25,7 +25,11 @@ from .graph import RelationEdge, RelationGraph
 class RelationEngine:
     def __init__(
         self,
-        endpoint_tolerance: float = 1e-6,
+        # Geometry coordinates are rounded to 6 decimal places elsewhere in the
+        # pipeline (see geometry/normalizer.py), so a tolerance of 1e-6 sits right
+        # at that rounding noise floor and can miss genuinely-coincident endpoints.
+        # 1e-3 keeps CONNECTED strict while staying safely above rounding error.
+        endpoint_tolerance: float = 1e-3,
         angular_tolerance_deg: float = 5.0,
         nearby_distance: float = 500.0,
         spatial_index_backend: str | None = None,
@@ -220,7 +224,7 @@ class RelationEngine:
 
         # INTERSECTS
         comparisons += 1
-        matched, confidence, evidence = evaluate_intersects(a_bounds, b_bounds)
+        matched, confidence, evidence = evaluate_intersects(a, b, a_bounds, b_bounds)
         _add_relation("INTERSECTS", matched, confidence, evidence)
 
         # PARALLEL

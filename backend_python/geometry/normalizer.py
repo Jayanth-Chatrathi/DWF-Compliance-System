@@ -10,6 +10,8 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import ezdxf.math as ezdxf_math
+
 from .models import NormalizedGeometryEntity, NormalizedPageGeometry
 from .relationships import apply_relationships
 
@@ -284,13 +286,26 @@ def _normalize_geometry(primitive_type: str, raw: Dict[str, Any]) -> Dict[str, A
 
     if primitive_type in {"POLYLINE", "SPLINE"}:
         vertices = _vertices_from_raw(raw)
+        bulges = _bulges_from_raw(raw, len(vertices))
         closed = bool(raw.get("closed", False))
-        perimeter = _polyline_perimeter(vertices, closed)
-        area = _polygon_area(vertices) if closed and len(vertices) >= 3 else 0.0
-        bbox = _bbox_from_points(vertices)
-        centroid = _centroid_from_points(vertices)
+        has_arcs = any(abs(b) > 1e-9 for b in bulges)
+        # Bulge != 0 means this segment is a true circular arc, not a straight
+        # chord. Densify those segments into arc-following points (via ezdxf's
+        # own bulge_to_arc math) before computing perimeter/area/bounding-box,
+        # otherwise curved walls/boundaries would silently report the wrong
+        # (shorter) perimeter, wrong area, and a bounding box that clips the
+        # true extent of the arc. "vertices" itself stays as the original
+        # corner points - relation detection (CONNECTED/INTERSECTS/...) still
+        # treats segments as straight chords between corners, which remains a
+        # good approximation for adjacency/connectivity purposes.
+        measurement_points = _densify_polyline_with_bulges(vertices, bulges, closed) if has_arcs else vertices
+        perimeter = _polyline_perimeter(measurement_points, closed)
+        area = _polygon_area(measurement_points) if closed and len(measurement_points) >= 3 else 0.0
+        bbox = _bbox_from_points(measurement_points)
+        centroid = _centroid_from_points(measurement_points)
         return {
             "vertices": vertices,
+            "bulges": bulges,
             "closed": closed,
             "area": round(area, 6),
             "perimeter": round(perimeter, 6),
@@ -314,6 +329,72 @@ def _vertices_from_raw(raw: Dict[str, Any]) -> List[List[float]]:
     if isinstance(raw.get("control_points"), list) and raw["control_points"]:
         return [_point2(p) for p in raw["control_points"] if isinstance(p, (list, tuple))]
     return []
+
+
+def _bulges_from_raw(raw: Dict[str, Any], vertex_count: int) -> List[float]:
+    """Extract per-vertex bulge values (arc segment FROM this vertex TO the next),
+    padding/truncating to match vertex_count so callers can always zip 1:1."""
+    raw_bulges = raw.get("bulges")
+    if isinstance(raw_bulges, list) and raw_bulges:
+        try:
+            out = [float(b) for b in raw_bulges]
+        except (TypeError, ValueError):
+            return [0.0] * vertex_count
+        if len(out) < vertex_count:
+            out.extend([0.0] * (vertex_count - len(out)))
+        return out[:vertex_count]
+    return [0.0] * vertex_count
+
+
+def _bulge_to_arc_points(p1: List[float], p2: List[float], bulge: float, segments_per_circle: int = 96) -> List[List[float]]:
+    """Expand a single bulged polyline segment (p1 -> p2) into a dense list of
+    points tracing the true arc. Uses ezdxf.math.bulge_to_arc (the same trusted
+    utility ezdxf itself uses) to recover the arc's center/angles/radius from
+    the DXF bulge value, then samples points along it. Does not include p1
+    (callers already have it); the final point is forced to exactly equal p2
+    to prevent trig round-off from accumulating into perimeter/bbox error.
+    """
+    if abs(bulge) < 1e-9:
+        return [p2]
+    try:
+        center, start_angle, end_angle, radius = ezdxf_math.bulge_to_arc((p1[0], p1[1]), (p2[0], p2[1]), bulge)
+    except (ValueError, ZeroDivisionError):
+        return [p2]
+    if radius <= 1e-9:
+        return [p2]
+
+    sweep = (end_angle - start_angle) % (2 * math.pi)
+    if sweep <= 1e-9:
+        return [p2]
+
+    steps = max(8, min(192, round(segments_per_circle * sweep / (2 * math.pi))))
+    cx, cy = float(center[0]), float(center[1])
+    points: List[List[float]] = []
+    for i in range(1, steps + 1):
+        angle = start_angle + sweep * (i / steps)
+        points.append([cx + radius * math.cos(angle), cy + radius * math.sin(angle)])
+    points[-1] = [float(p2[0]), float(p2[1])]
+    return points
+
+
+def _densify_polyline_with_bulges(vertices: List[List[float]], bulges: List[float], closed: bool) -> List[List[float]]:
+    """Expand vertices+per-vertex bulges into a dense point list that follows
+    true arcs wherever bulge != 0, suitable for perimeter/area/bbox calculation
+    via the existing straight-segment formulas."""
+    if len(vertices) < 2:
+        return list(vertices)
+    n = len(vertices)
+    dense: List[List[float]] = [vertices[0]]
+    edge_count = n if closed else n - 1
+    for i in range(edge_count):
+        p1 = vertices[i]
+        p2 = vertices[(i + 1) % n]
+        bulge = bulges[i] if i < len(bulges) else 0.0
+        if abs(bulge) < 1e-9:
+            dense.append(p2)
+        else:
+            dense.extend(_bulge_to_arc_points(p1, p2, bulge))
+    return dense
 
 
 def _point2(value: Any) -> List[float]:

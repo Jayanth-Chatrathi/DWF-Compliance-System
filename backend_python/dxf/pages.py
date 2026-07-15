@@ -20,7 +20,7 @@ import ezdxf
 
 from .entities import NormalizedEntity, NormalizedEntityType
 from .geometry import Bounds2D
-from .parser import DXFParseResult, EzdxfParser
+from .parser import DXFParseResult, EzdxfParser, resolve_document_unit_scale
 
 _SHEET_BLOCK_RE = re.compile(r"(sheet|title|border|layout|frame)", re.IGNORECASE)
 
@@ -67,6 +67,15 @@ def segment_dxf_pages(
     except Exception as exc:  # noqa: BLE001
         result.warnings.append(f"Failed to read DXF: {exc}")
         return result
+
+    # Segmentation builds entities via the same parser's protected helpers
+    # (_extract_layers/_extract_blocks/_normalize_entity) without going through
+    # EzdxfParser.parse(), so the document's unit scale must be resolved and
+    # applied here too - otherwise segmented-page output would be in raw DXF
+    # units while dxf_semantic.json (written by the main parse() call) would be
+    # in canonical millimeters, silently disagreeing with each other.
+    unit_scale, _unit_name, _insunits_code = resolve_document_unit_scale(doc)
+    parser.set_unit_scale(unit_scale)
 
     parse_result = DXFParseResult(source_path=dxf_path)
     parse_result.layers = parser._extract_layers(doc)  # pylint: disable=protected-access

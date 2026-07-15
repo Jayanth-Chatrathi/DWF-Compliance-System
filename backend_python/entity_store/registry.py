@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List
 
 from .models import EntityRecord
+
+LOGGER = logging.getLogger(__name__)
 
 
 class EntityRegistry:
@@ -31,6 +34,7 @@ class EntityRegistry:
             entity_type=entity_type,
             dxf_handle=str(dxf_handle or ""),
         )
+        entity_id = self._disambiguate_id_if_colliding(entity_id, original_id)
 
         record = EntityRecord(
             entity_id=entity_id,
@@ -137,6 +141,35 @@ class EntityRegistry:
     def _build_entity_id(self, original_id: str, page: str, entity_type: str, dxf_handle: str) -> str:
         seed = "|".join([original_id, page, entity_type, dxf_handle])
         return f"ent_{uuid.uuid5(uuid.NAMESPACE_URL, seed).hex}"
+
+    def _disambiguate_id_if_colliding(self, entity_id: str, original_id: str) -> str:
+        """Guard against silent data loss when two distinct entities hash to the
+        same deterministic ID - most commonly when both are missing a real
+        dxf_handle, so the ID seed collapses to the same original_id|page|type|
+        string. Detects a genuine collision (same computed ID, different source
+        original_id) and appends a stable suffix so both entities are kept
+        instead of the second silently overwriting the first in self._entities.
+        A repeat register() call for the SAME original_id (identical seed) is
+        not a collision - it returns the original id unchanged.
+        """
+        existing = self._entities.get(entity_id)
+        if existing is None or existing.original_id == original_id:
+            return entity_id
+
+        LOGGER.warning(
+            "Entity ID collision detected for %s (existing original_id=%r, new original_id=%r); "
+            "this usually means both entities are missing a distinguishing dxf_handle. "
+            "Disambiguating with a suffix to avoid silently overwriting the existing entity.",
+            entity_id,
+            existing.original_id,
+            original_id,
+        )
+        suffix = 1
+        candidate = f"{entity_id}_dup{suffix}"
+        while candidate in self._entities:
+            suffix += 1
+            candidate = f"{entity_id}_dup{suffix}"
+        return candidate
 
     def _index(self, record: EntityRecord) -> None:
         if record.layer:

@@ -366,6 +366,28 @@ def process_dwf(
         pages_result = segment_dxf_pages(converted_dxf_path, output_dir=output_dir / "pages")
         report["warnings"].extend(pages_result.warnings)
         report["entity_counts"]["segmented_pages"] = len(pages_result.pages)
+
+        # segment_dxf_pages() re-reads the already-successfully-parsed DXF file
+        # independently; if that read fails, it currently records a *warning*
+        # (not an error) and returns zero pages. Left unchecked, the pipeline
+        # would silently continue with an empty pages/normalized directory and
+        # report success with entity_counts showing 0 - a silent data-loss bug
+        # rather than a visible failure. Surface it as a hard error instead.
+        if not pages_result.pages and any("Failed to read DXF" in w for w in pages_result.warnings):
+            report["conversion_status"] = "failed"
+            report["errors"].append(
+                "Page segmentation produced zero pages because the converted DXF could not be "
+                "re-read; see warnings for details."
+            )
+            _emit_progress(
+                progress_callback,
+                "Building model",
+                "Page segmentation failed",
+                100,
+                {"errors": list(report["errors"])},
+            )
+            return report
+
         _emit_progress(
             progress_callback,
             "Building model",
@@ -459,13 +481,14 @@ def process_dwf(
             entity_registry_path=entity_registry_path,
         )
         _emit_progress(progress_callback, "Building model", "Building knowledge model", 91)
-        build_knowledge_model(
+        knowledge_model = build_knowledge_model(
             spatial_model_path=spatial_model_path,
             page_semantic_path=page_semantic_path,
             output_path=knowledge_model_path,
             entity_registry_path=entity_registry_path,
             graph_output_path=knowledge_graph_path,
         )
+        report["warnings"].extend(knowledge_model.get("warnings", []))
         _emit_progress(progress_callback, "Building model", "Running compliance checks", 94)
         if regulation_rules_path is not None:
             if regulation_rules_path.exists():

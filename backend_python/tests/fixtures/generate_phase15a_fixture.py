@@ -5,6 +5,11 @@ from pathlib import Path
 def main() -> None:
     fixture_path = Path(__file__).with_name("phase15a_expansion.dxf")
     doc = ezdxf.new("R2010")
+    # Explicitly set drawing units to millimeters (this project's canonical unit).
+    # ezdxf.new() defaults $INSUNITS to 6 (meters), which would make the parser's
+    # unit-normalization scale every coordinate in this fixture by 1000x - not what
+    # the small test coordinates below (e.g. 100, 200) are meant to represent.
+    doc.header["$INSUNITS"] = 4
     msp = doc.modelspace()
     _ = doc.layers.new("A-TEST")
 

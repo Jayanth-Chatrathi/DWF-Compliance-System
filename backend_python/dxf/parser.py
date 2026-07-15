@@ -18,6 +18,51 @@ from .layers import LayerCatalog, LayerDefinition
 LOGGER = logging.getLogger(__name__)
 
 
+# DXF $INSUNITS header code -> (scale factor to millimeters, human-readable unit name).
+# Millimeters is the canonical unit for this pipeline: all parsed geometry (points,
+# radii, lengths) is scaled into this unit space at parse time so that downstream
+# relation detection, spatial analysis, and compliance thresholds always compare
+# like-for-like measurements regardless of the source drawing's original units.
+# Code 0 ("Unitless") has no defined physical scale in the DXF spec; this pipeline
+# assumes unitless drawings are already authored in millimeters (the common default
+# for the architectural/building CAD workflows this system targets) and reports the
+# resolved unit name as "UNITLESS_ASSUMED_MM" so the assumption is auditable rather
+# than silently applied.
+_INSUNITS_TO_MM: Dict[int, tuple[float, str]] = {
+    0: (1.0, "UNITLESS_ASSUMED_MM"),
+    1: (25.4, "INCHES"),
+    2: (304.8, "FEET"),
+    3: (1609344.0, "MILES"),
+    4: (1.0, "MILLIMETERS"),
+    5: (10.0, "CENTIMETERS"),
+    6: (1000.0, "METERS"),
+    7: (1000000.0, "KILOMETERS"),
+    8: (0.0000254, "MICROINCHES"),
+    9: (0.0254, "MILS"),
+    10: (914.4, "YARDS"),
+    13: (0.001, "MICROMETERS"),
+    14: (100.0, "DECIMETERS"),
+    15: (10000.0, "DECAMETERS"),
+    16: (100000.0, "HECTOMETERS"),
+}
+
+
+def resolve_document_unit_scale(doc: "ezdxf.EzDxfDocument") -> "tuple[float, str, int]":
+    """Resolve a DXF document's drawing units to a canonical millimeter scale.
+
+    Reads the $INSUNITS header variable and returns (scale_to_mm, unit_name,
+    insunits_code). All geometry parsed from the document should be multiplied
+    by scale_to_mm so every parsed entity is expressed in the same physical
+    unit, regardless of what unit the original drawing was authored in.
+    """
+    try:
+        insunits = int(doc.header.get("$INSUNITS", 0) or 0)
+    except (TypeError, ValueError):
+        insunits = 0
+    scale, name = _INSUNITS_TO_MM.get(insunits, (1.0, f"UNKNOWN_CODE_{insunits}_ASSUMED_MM"))
+    return scale, name, insunits
+
+
 @dataclass
 class DXFParseResult:
     """Normalized parser output independent of parser implementation."""
@@ -28,6 +73,9 @@ class DXFParseResult:
     blocks: BlockCatalog = field(default_factory=BlockCatalog)
     warnings: List[str] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
+    source_unit: str = "UNKNOWN"
+    unit_scale_to_mm: float = 1.0
+    insunits_code: int = 0
 
 
 class DXFParser(Protocol):
@@ -49,6 +97,16 @@ class EzdxfParser:
         self._write_semantic_output = write_semantic_output
         self._output_filename = output_filename
         self._progress_callback = progress_callback
+        # Default to a 1:1 (millimeter) scale until parse()/set_unit_scale() resolves
+        # the document's real $INSUNITS value. Callers that reuse a parser instance
+        # without going through parse() (e.g. dxf/pages.py) must call
+        # set_unit_scale() themselves so segmented-page output stays consistent
+        # with the main dxf_semantic.json output.
+        self._unit_scale = 1.0
+
+    def set_unit_scale(self, scale: float) -> None:
+        """Set the millimeter scale factor applied to all subsequently parsed geometry."""
+        self._unit_scale = float(scale)
 
     def _emit(self, name: str, details: Optional[Dict[str, Any]] = None) -> None:
         if self._progress_callback is None:
@@ -66,6 +124,22 @@ class EzdxfParser:
             result.errors.append(f"Failed to read DXF: {exc}")
             self._emit("DXF read failed", {"error": str(exc)})
             return result
+
+        unit_scale, unit_name, insunits_code = resolve_document_unit_scale(doc)
+        self.set_unit_scale(unit_scale)
+        result.source_unit = unit_name
+        result.unit_scale_to_mm = unit_scale
+        result.insunits_code = insunits_code
+        self._emit(
+            "Resolved drawing units",
+            {"insunits_code": insunits_code, "unit": unit_name, "scale_to_mm": unit_scale},
+        )
+        if unit_name.startswith("UNITLESS") or unit_name.startswith("UNKNOWN_CODE"):
+            result.warnings.append(
+                f"DXF header did not specify a recognized unit (INSUNITS={insunits_code}); "
+                f"assuming millimeters. Verify measurements/compliance results if the source "
+                f"drawing uses different units."
+            )
 
         self._emit("Extracting layers")
         result.layers = self._extract_layers(doc)
@@ -93,6 +167,12 @@ class EzdxfParser:
             "source_file": str(result.source_path),
             "entity_count": len(result.entities),
             "layer_count": len(result.layers.layers),
+            "units": {
+                "source_unit": result.source_unit,
+                "scale_to_mm": result.unit_scale_to_mm,
+                "insunits_code": result.insunits_code,
+                "canonical_unit": "MILLIMETERS",
+            },
             "layers": [
                 {
                     "name": layer.name,
@@ -203,17 +283,28 @@ class EzdxfParser:
             return self._mk_entity(handle, NormalizedEntityType.LINE, layer, geometry, common_props)
 
         if etype == "LWPOLYLINE":
-            points = [[float(p[0]), float(p[1])] for p in entity.get_points("xy")]
+            # "xyb" also returns the per-vertex bulge value (arc segment from this
+            # vertex to the next). Dropping bulge silently flattens arc segments
+            # into straight lines, corrupting perimeter/area/bounding-box for any
+            # curved wall or boundary - see geometry/normalizer.py for how bulges
+            # are consumed to reconstruct true arc geometry.
+            scale = self._unit_scale
+            raw_points = list(entity.get_points("xyb"))
+            points = [[float(p[0]) * scale, float(p[1]) * scale] for p in raw_points]
+            bulges = [float(p[2]) for p in raw_points]
             geometry = {
                 "points": points,
+                "bulges": bulges,
                 "closed": bool(entity.closed),
             }
             return self._mk_entity(handle, NormalizedEntityType.LWPOLYLINE, layer, geometry, common_props)
 
         if etype == "POLYLINE":
             points = [self._point_xyz(v.dxf.location) for v in entity.vertices]
+            bulges = [float(getattr(v.dxf, "bulge", 0.0)) for v in entity.vertices]
             geometry = {
                 "points": points,
+                "bulges": bulges,
                 "closed": bool(entity.is_closed),
                 "is_3d": bool(entity.is_3d_polyline),
             }
@@ -222,7 +313,7 @@ class EzdxfParser:
         if etype == "ARC":
             geometry = {
                 "center": self._point_xyz(entity.dxf.center),
-                "radius": float(entity.dxf.radius),
+                "radius": float(entity.dxf.radius) * self._unit_scale,
                 "start_angle": float(entity.dxf.start_angle),
                 "end_angle": float(entity.dxf.end_angle),
             }
@@ -241,7 +332,7 @@ class EzdxfParser:
         if etype == "CIRCLE":
             geometry = {
                 "center": self._point_xyz(entity.dxf.center),
-                "radius": float(entity.dxf.radius),
+                "radius": float(entity.dxf.radius) * self._unit_scale,
             }
             return self._mk_entity(handle, NormalizedEntityType.CIRCLE, layer, geometry, common_props)
 
@@ -260,7 +351,7 @@ class EzdxfParser:
             geometry = {
                 "insert": self._point_xyz(entity.dxf.insert),
                 "rotation": float(getattr(entity.dxf, "rotation", 0.0)),
-                "height": float(getattr(entity.dxf, "height", 0.0)),
+                "height": float(getattr(entity.dxf, "height", 0.0)) * self._unit_scale,
             }
             return self._mk_entity(
                 handle,
@@ -274,7 +365,7 @@ class EzdxfParser:
         if etype == "MTEXT":
             geometry = {
                 "insert": self._point_xyz(entity.dxf.insert),
-                "char_height": float(getattr(entity.dxf, "char_height", 0.0)),
+                "char_height": float(getattr(entity.dxf, "char_height", 0.0)) * self._unit_scale,
                 "rotation": float(getattr(entity.dxf, "rotation", 0.0)),
             }
             return self._mk_entity(
@@ -573,14 +664,17 @@ class EzdxfParser:
             evidence=["ezdxf_normalized"],
         )
 
-    @staticmethod
-    def _point_xyz(point: Any) -> List[float]:
+    def _point_xyz(self, point: Any) -> List[float]:
+        """Convert an ezdxf point/vector to a plain [x, y, z] list, applying the
+        resolved document unit scale (see resolve_document_unit_scale) so every
+        coordinate is expressed in the canonical millimeter unit space."""
+        scale = self._unit_scale
         if hasattr(point, "x") and hasattr(point, "y"):
             z = getattr(point, "z", 0.0)
-            return [float(point.x), float(point.y), float(z)]
+            return [float(point.x) * scale, float(point.y) * scale, float(z) * scale]
         if isinstance(point, (tuple, list)):
             values = list(point) + [0.0, 0.0, 0.0]
-            return [float(values[0]), float(values[1]), float(values[2])]
+            return [float(values[0]) * scale, float(values[1]) * scale, float(values[2]) * scale]
         return [0.0, 0.0, 0.0]
 
     @staticmethod

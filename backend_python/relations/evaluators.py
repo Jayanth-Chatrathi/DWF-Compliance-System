@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from spatial.bounds import Bounds, bounds_from_entity
 
@@ -20,12 +20,32 @@ def evaluate_connected(a: Dict[str, Any], b: Dict[str, Any], endpoint_tolerance:
     return (False, 0.0, [])
 
 
-def evaluate_intersects(a_bounds: Bounds | None, b_bounds: Bounds | None) -> Tuple[bool, float, List[str]]:
+def evaluate_intersects(
+    a: Dict[str, Any],
+    b: Dict[str, Any],
+    a_bounds: Bounds | None,
+    b_bounds: Bounds | None,
+) -> Tuple[bool, float, List[str]]:
     if a_bounds is None or b_bounds is None:
         return (False, 0.0, [])
     if not a_bounds.intersects(b_bounds):
         return (False, 0.0, [])
-    return (True, 0.75, ["bounding_box_intersection"])
+
+    # Bounding-box overlap is necessary but NOT sufficient for real intersection.
+    # Where both entities expose straight-line segment geometry (LINE/POLYLINE/SPLINE),
+    # run an exact segment-segment intersection test to avoid false positives from
+    # AABBs that overlap while the actual geometries never touch.
+    segs_a = _segments(a)
+    segs_b = _segments(b)
+    if segs_a and segs_b:
+        if _segments_intersect(segs_a, segs_b):
+            return (True, 0.95, ["segment_intersection"])
+        return (False, 0.0, [])
+
+    # Fall back to the bounding-box approximation for primitives without segment
+    # geometry (CIRCLE, ARC, TEXT, INSERT, ...). Lower confidence + distinct evidence
+    # tag makes the approximation explicit to downstream/audit consumers.
+    return (True, 0.6, ["bounding_box_intersection_approx"])
 
 
 def evaluate_contains(a_bounds: Bounds | None, b_bounds: Bounds | None) -> Tuple[bool, float, List[str]]:
@@ -63,14 +83,20 @@ def evaluate_perpendicular(a: Dict[str, Any], b: Dict[str, Any], angular_toleran
 
 
 def evaluate_near(a: Dict[str, Any], b: Dict[str, Any], nearby_distance: float) -> Tuple[bool, float, List[str]]:
-    ca = _centroid(a)
-    cb = _centroid(b)
-    if ca is None or cb is None:
-        return (False, 0.0, [])
-    d = _distance(ca, cb)
+    d = _min_shape_distance(a, b)
+    evidence_tag = "shape_distance"
+    if d is None:
+        # No usable segment/anchor geometry on one or both sides - fall back to
+        # centroid distance rather than skipping the relation entirely.
+        ca = _centroid(a)
+        cb = _centroid(b)
+        if ca is None or cb is None:
+            return (False, 0.0, [])
+        d = _distance(ca, cb)
+        evidence_tag = "centroid_distance_fallback"
     if d <= nearby_distance:
         conf = max(0.4, 1.0 - d / max(nearby_distance, 1.0))
-        return (True, min(conf, 1.0), ["centroid_distance"])
+        return (True, min(conf, 1.0), [evidence_tag])
     return (False, 0.0, [])
 
 
@@ -126,3 +152,179 @@ def _endpoints(entity: Dict[str, Any]) -> List[Tuple[float, float]]:
 
 def _distance(a: Tuple[float, float], b: Tuple[float, float]) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+Point = Tuple[float, float]
+Segment = Tuple[Point, Point]
+
+
+def _segments(entity: Dict[str, Any]) -> List[Segment]:
+    """Return the straight-line segments that make up this entity's geometry.
+
+    Only LINE/POLYLINE/SPLINE primitives expose true segment geometry today.
+    Curved primitives (ARC/CIRCLE) and point/annotation primitives (TEXT,
+    INSERT, ...) return an empty list and are handled via the anchor-point
+    fallback in the callers below.
+    """
+    geo = entity.get("geometry") or {}
+    ptype = entity.get("primitive_type")
+    if ptype == "LINE":
+        s = geo.get("start")
+        e = geo.get("end")
+        if isinstance(s, (list, tuple)) and isinstance(e, (list, tuple)) and len(s) >= 2 and len(e) >= 2:
+            return [((float(s[0]), float(s[1])), (float(e[0]), float(e[1])))]
+        return []
+    if ptype in {"POLYLINE", "SPLINE"}:
+        verts = geo.get("vertices") or []
+        pts = [(float(v[0]), float(v[1])) for v in verts if isinstance(v, (list, tuple)) and len(v) >= 2]
+        segments: List[Segment] = []
+        for i in range(len(pts) - 1):
+            segments.append((pts[i], pts[i + 1]))
+        if geo.get("closed") and len(pts) >= 3:
+            segments.append((pts[-1], pts[0]))
+        return segments
+    return []
+
+
+def _entity_radius(entity: Dict[str, Any]) -> float:
+    if entity.get("primitive_type") not in {"CIRCLE", "ARC"}:
+        return 0.0
+    try:
+        return max(0.0, float((entity.get("geometry") or {}).get("radius", 0.0)))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _anchor_points(entity: Dict[str, Any]) -> List[Point]:
+    """Collect meaningful reference points from an entity's geometry.
+
+    Prefers real boundary/endpoint data (start/end/vertices) over the
+    centroid, since the centroid alone can be far from the nearest actual
+    point on a long or irregular shape.
+    """
+    geo = entity.get("geometry") or {}
+    pts: List[Point] = []
+    for key in ("start", "end", "center", "insert", "position", "defpoint"):
+        v = geo.get(key)
+        if isinstance(v, (list, tuple)) and len(v) >= 2:
+            pts.append((float(v[0]), float(v[1])))
+    verts = geo.get("vertices")
+    if isinstance(verts, list):
+        for v in verts:
+            if isinstance(v, (list, tuple)) and len(v) >= 2:
+                pts.append((float(v[0]), float(v[1])))
+    if not pts:
+        c = geo.get("centroid")
+        if isinstance(c, (list, tuple)) and len(c) >= 2:
+            pts.append((float(c[0]), float(c[1])))
+    return pts
+
+
+def _segment_intersection(p1: Point, p2: Point, p3: Point, p4: Point) -> Optional[Point]:
+    """Exact intersection point of segments p1-p2 and p3-p4, or None.
+
+    Standard parametric line-segment intersection: solves for t, u such that
+        p1 + t*(p2-p1) == p3 + u*(p4-p3)
+    and requires both t and u to lie in [0, 1] (a tiny epsilon is allowed at
+    the boundary to tolerate floating-point round-off at shared endpoints).
+    Parallel/collinear segments (zero denominator) return None here; those
+    cases are covered separately by CONNECTED/OVERLAPS relations.
+    """
+    x1, y1 = p1
+    x2, y2 = p2
+    x3, y3 = p3
+    x4, y4 = p4
+
+    denom = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
+    if abs(denom) < 1e-12:
+        return None
+
+    t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / denom
+    u = ((x1 - x3) * (y1 - y2) - (y1 - y3) * (x1 - x2)) / denom
+
+    eps = 1e-9
+    if -eps <= t <= 1 + eps and -eps <= u <= 1 + eps:
+        return (x1 + t * (x2 - x1), y1 + t * (y2 - y1))
+    return None
+
+
+def _segments_intersect(segs_a: List[Segment], segs_b: List[Segment]) -> bool:
+    for a1, a2 in segs_a:
+        for b1, b2 in segs_b:
+            if _segment_intersection(a1, a2, b1, b2) is not None:
+                return True
+    return False
+
+
+def _point_to_segment_distance(p: Point, a: Point, b: Point) -> float:
+    """Minimum Euclidean distance from point p to segment a-b (not the infinite line)."""
+    ax, ay = a
+    bx, by = b
+    px, py = p
+    dx, dy = bx - ax, by - ay
+    length_sq = dx * dx + dy * dy
+    if length_sq < 1e-12:
+        return _distance(p, a)
+    t = ((px - ax) * dx + (py - ay) * dy) / length_sq
+    t = max(0.0, min(1.0, t))
+    proj = (ax + t * dx, ay + t * dy)
+    return _distance(p, proj)
+
+
+def _segment_to_segment_distance(a1: Point, a2: Point, b1: Point, b2: Point) -> float:
+    """Minimum distance between two segments; 0.0 if they intersect."""
+    if _segment_intersection(a1, a2, b1, b2) is not None:
+        return 0.0
+    return min(
+        _point_to_segment_distance(a1, b1, b2),
+        _point_to_segment_distance(a2, b1, b2),
+        _point_to_segment_distance(b1, a1, a2),
+        _point_to_segment_distance(b2, a1, a2),
+    )
+
+
+def _min_shape_distance(a: Dict[str, Any], b: Dict[str, Any]) -> Optional[float]:
+    """Minimum distance between the actual shapes of a and b.
+
+    Uses real segment-to-segment distance when both entities expose segment
+    geometry (fixes the false-negative bug where two long, close-but-offset
+    entities had distant centroids). Falls back to point-to-segment or
+    point-to-point distance using real anchor points (endpoints/vertices/
+    center), never the centroid alone, unless no other geometry is available.
+    Circular primitives (CIRCLE/ARC) have their radius subtracted from the
+    center-based distance so "near" reflects distance to the boundary, not
+    the center point.
+    """
+    segs_a = _segments(a)
+    segs_b = _segments(b)
+    radius_a = _entity_radius(a)
+    radius_b = _entity_radius(b)
+
+    if segs_a and segs_b:
+        best = min(
+            _segment_to_segment_distance(sa1, sa2, sb1, sb2)
+            for sa1, sa2 in segs_a
+            for sb1, sb2 in segs_b
+        )
+        return max(0.0, best - radius_a - radius_b)
+
+    if segs_a and not segs_b:
+        pts_b = _anchor_points(b)
+        if not pts_b:
+            return None
+        best = min(_point_to_segment_distance(p, s1, s2) for p in pts_b for s1, s2 in segs_a)
+        return max(0.0, best - radius_a - radius_b)
+
+    if segs_b and not segs_a:
+        pts_a = _anchor_points(a)
+        if not pts_a:
+            return None
+        best = min(_point_to_segment_distance(p, s1, s2) for p in pts_a for s1, s2 in segs_b)
+        return max(0.0, best - radius_a - radius_b)
+
+    pts_a = _anchor_points(a)
+    pts_b = _anchor_points(b)
+    if not pts_a or not pts_b:
+        return None
+    best = min(_distance(pa, pb) for pa in pts_a for pb in pts_b)
+    return max(0.0, best - radius_a - radius_b)
