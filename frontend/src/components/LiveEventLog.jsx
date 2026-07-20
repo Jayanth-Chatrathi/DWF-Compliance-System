@@ -4,11 +4,11 @@ function fmtTime(value) {
   if (!value) return "";
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return value;
-  return d.toLocaleTimeString();
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
 function LiveEventLog({ events }) {
-  const listRef = useRef(null);
+  const listRef    = useRef(null);
   const [autoScroll, setAutoScroll] = useState(true);
 
   const sorted = useMemo(() => {
@@ -26,8 +26,7 @@ function LiveEventLog({ events }) {
   function handleScroll() {
     const el = listRef.current;
     if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setAutoScroll(distanceFromBottom <= 28);
+    setAutoScroll(el.scrollHeight - el.scrollTop - el.clientHeight <= 28);
   }
 
   function resumeLive() {
@@ -42,28 +41,30 @@ function LiveEventLog({ events }) {
       <h2>Live Event Log</h2>
       <div className="event-log-wrap" ref={listRef} onScroll={handleScroll}>
         {sorted.length === 0 ? (
-          <p className="muted">No events yet. Start a job to stream backend activity.</p>
+          <p className="muted" style={{ padding: "12px", margin: 0, fontSize: "0.78rem" }}>
+            No events yet. Start a job to stream backend activity.
+          </p>
         ) : (
           sorted.map((evt) => (
             <div key={evt.seq} className={`event-item event-${evt.level || "info"}`}>
               <div className="event-meta">
                 <span className="event-time">{fmtTime(evt.timestamp)}</span>
                 <span className="event-level">{(evt.level || "info").toUpperCase()}</span>
-                <span className="event-seq">#{evt.seq}</span>
+                <span style={{ opacity: 0.5 }}>#{evt.seq}</span>
               </div>
               <div className="event-message">{evt.message}</div>
-              {evt.stage ? <div className="event-stage">Stage: {evt.stage}</div> : null}
+              {evt.stage ? <div className="event-stage">stage: {evt.stage}</div> : null}
             </div>
           ))
         )}
       </div>
-      {!autoScroll && sorted.length > 0 ? (
+      {!autoScroll && sorted.length > 0 && (
         <div className="event-log-controls">
-          <button type="button" className="button button-secondary" onClick={resumeLive}>
-            Back To Live Events
+          <button type="button" className="button button-secondary" style={{ fontSize: "0.76rem", padding: "5px 12px" }} onClick={resumeLive}>
+            Jump to Live
           </button>
         </div>
-      ) : null}
+      )}
     </section>
   );
 }
