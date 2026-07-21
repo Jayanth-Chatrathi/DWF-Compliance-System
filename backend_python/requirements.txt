@@ -19,3 +19,5 @@ mypy>=0.900
 # Documentation (optional)
 sphinx>=4.0
 sphinx-rtd-theme>=1.0
+
+PyJWT[crypto]

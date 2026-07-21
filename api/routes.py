@@ -22,6 +22,10 @@ if str(CORE_BACKEND_DIR) not in sys.path:
 from process_dwf import process_dwf as run_full_pipeline
 from query.engine import CADQueryEngine
 
+from fastapi import Depends
+
+from .auth import get_current_user
+
 from .models import (
     ChatRequest,
     ChatResponse,
@@ -367,7 +371,7 @@ def _run_pipeline(job_id: str) -> None:
 
 
 @router.post("/upload", response_model=UploadResponse)
-async def upload(file: UploadFile = File(...)) -> UploadResponse:
+async def upload(file: UploadFile = File(...), user: dict = Depends(get_current_user)) -> UploadResponse:
     filename = file.filename or ""
     if not filename.lower().endswith(".dwf"):
         raise HTTPException(status_code=400, detail="Only .dwf files are supported")
@@ -390,7 +394,7 @@ async def upload(file: UploadFile = File(...)) -> UploadResponse:
 
 
 @router.post("/process/{job_id}", response_model=ProcessResponse)
-def process(job_id: str, background_tasks: BackgroundTasks) -> ProcessResponse:
+def process(job_id: str, background_tasks: BackgroundTasks, user: dict = Depends(get_current_user)) -> ProcessResponse:
     job_dir = _job_dir(job_id)
     if not job_dir.exists() or not (job_dir / "input.dwf").exists():
         raise HTTPException(status_code=404, detail="Job not found")
@@ -406,7 +410,7 @@ def process(job_id: str, background_tasks: BackgroundTasks) -> ProcessResponse:
 
 
 @router.get("/status/{job_id}", response_model=StatusResponse)
-def status(job_id: str) -> StatusResponse:
+def status(job_id: str, user: dict = Depends(get_current_user)) -> StatusResponse:
     status_file = _status_path(job_id)
     if not status_file.exists():
         raise HTTPException(status_code=404, detail="Job not found")
@@ -417,7 +421,7 @@ def status(job_id: str) -> StatusResponse:
 
 
 @router.get("/results/{job_id}", response_model=ResultsResponse)
-def results(job_id: str) -> ResultsResponse:
+def results(job_id: str, user: dict = Depends(get_current_user)) -> ResultsResponse:
     job_dir = _job_dir(job_id)
     status_file = _status_path(job_id)
     if not job_dir.exists() or not status_file.exists():
@@ -461,7 +465,7 @@ def results(job_id: str) -> ResultsResponse:
 
 
 @router.get("/events/{job_id}", response_model=EventLogResponse)
-def events(job_id: str, since: int = 0, limit: int = 200) -> EventLogResponse:
+def events(job_id: str, since: int = 0, limit: int = 200, user: dict = Depends(get_current_user)) -> EventLogResponse:
     job_dir = _job_dir(job_id)
     status_file = _status_path(job_id)
     if not job_dir.exists() or not status_file.exists():

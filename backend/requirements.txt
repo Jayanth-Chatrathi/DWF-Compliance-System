@@ -1,4 +1,4 @@
 fastapi
 uvicorn
 python-multipart
-python-dotenv
+py-dotenv

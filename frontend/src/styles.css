@@ -1063,3 +1063,96 @@ body {
     align-items: stretch;
   }
 }
+
+.auth-shell {
+  width: 100%;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  position: relative;
+}
+
+.auth-card {
+  width: min(420px, 92vw);
+  background: var(--glass);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: clamp(22px, 4vw, 34px);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(7px);
+  position: relative;
+  z-index: 1;
+}
+
+.auth-title {
+  margin: 4px 0 18px;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.6rem;
+}
+
+.auth-tabs {
+  display: inline-flex;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  margin-bottom: 18px;
+}
+
+.auth-tab {
+  flex: 1;
+  border: 0;
+  background: var(--bg-secondary);
+  color: var(--muted);
+  padding: 10px 12px;
+  cursor: pointer;
+  font-weight: 700;
+  font-family: "Archivo Black", "IBM Plex Sans", sans-serif;
+  font-size: 0.86rem;
+  transition: all 160ms ease;
+}
+
+.auth-tab + .auth-tab {
+  border-left: 1px solid var(--border);
+}
+
+.auth-tab-active {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.auth-form {
+  display: grid;
+  gap: 6px;
+}
+
+.auth-form label {
+  font-size: 0.85rem;
+  color: var(--muted);
+  font-weight: 600;
+  margin-top: 6px;
+}
+
+.auth-submit {
+  width: 100%;
+  margin-top: 14px;
+  padding: 11px;
+  font-size: 0.95rem;
+}
+
+.auth-message {
+  margin: 8px 0 0;
+  font-size: 0.86rem;
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+
+.auth-message-error {
+  color: var(--error);
+  background: color-mix(in srgb, var(--error) 12%, transparent);
+}
+
+.auth-message-ok {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+}

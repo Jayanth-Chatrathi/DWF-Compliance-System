@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import axios from "axios";
-
+import api from "./apiClient";
 import EntitySummary from "./components/EntitySummary";
 import FileUpload from "./components/FileUpload";
 import JsonViewer from "./components/JsonViewer";
 import LiveEventLog from "./components/LiveEventLog";
+import { supabase } from "./supabaseClient";
+import AuthForm from "./components/AuthForm";
+import ResetPasswordForm from "./components/ResetPasswordForm";
 import ProcessingStatus from "./components/ProcessingStatus";
 
-const BASE_URL = "http://localhost:8000";
 const FAQ_DOCS_URL = import.meta.env.VITE_FAQ_DOCS_URL || "http://localhost:8001";
 const PAGES = {
   HOME: "home",
@@ -176,6 +177,9 @@ function App() {
   const [events, setEvents] = useState([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [session, setSession] = useState(null);
+const [isRecovery, setIsRecovery] = useState(false);
+  const [authLoading, setAuthLoading] = useState(true);
 
   const pollRef = useRef(null);
   const lastEventSeqRef = useRef(0);
@@ -188,6 +192,22 @@ function App() {
       }
     };
   }, []);
+
+useEffect(() => {
+  supabase.auth.getSession().then(({ data: { session } }) => {
+    setSession(session);
+    setAuthLoading(false);
+  });
+
+  const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+  setSession(session);
+  if (event === "PASSWORD_RECOVERY") {
+    setIsRecovery(true);
+  }
+});
+
+  return () => subscription.unsubscribe();
+}, []);
 
   useEffect(() => {
     const saved = window.localStorage.getItem("dwf_ui_theme");
@@ -259,29 +279,29 @@ function App() {
   async function uploadFile(file) {
     const form = new FormData();
     form.append("file", file);
-    const response = await axios.post(`${BASE_URL}/upload`, form, {
+    const response = await api.post(`/upload`, form, {
       headers: { "Content-Type": "multipart/form-data" },
     });
     return response.data;
   }
 
   async function startProcessing(id) {
-    const response = await axios.post(`${BASE_URL}/process/${id}`);
+    const response = await api.post(`/process/${id}`);
     return response.data;
   }
 
   async function pollStatus(id) {
-    const response = await axios.get(`${BASE_URL}/status/${id}`);
+    const response = await api.get(`/status/${id}`);
     return response.data;
   }
 
   async function fetchResults(id) {
-    const response = await axios.get(`${BASE_URL}/results/${id}`);
+    const response = await api.get(`/results/${id}`);
     return response.data;
   }
 
   async function fetchEvents(id, since = 0) {
-    const response = await axios.get(`${BASE_URL}/events/${id}`, {
+    const response = await api.get(`/events/${id}`, {
       params: { since, limit: 200 },
     });
     return response.data;
@@ -523,7 +543,10 @@ function App() {
             <div className="profile-avatar" aria-hidden="true">{(firstName || "User").slice(0, 1).toUpperCase()}</div>
             <div>
               <strong>Authentication Module</strong>
-              <p className="muted">Coming soon: sign in, user profile, and role-based access controls.</p>
+              <p className="muted">Signed in as {session?.user?.email}</p>
+              <button type="button" className="button" onClick={() => supabase.auth.signOut()}>
+                Sign Out
+              </button>
             </div>
           </div>
           <div className="profile-name-form">
@@ -551,7 +574,35 @@ function App() {
     if (activePage === PAGES.PROFILE) return renderProfilePage();
     return renderHomePage();
   }
+  if (authLoading) {
+  return <div className="app-shell">Loading...</div>;
+}
 
+if (!session) {
+  return (
+    <div className="app-shell auth-shell">
+      <div className="ambient-bg" aria-hidden="true">
+        <div className="blob blob-a" />
+        <div className="blob blob-b" />
+        <div className="grid-overlay" />
+      </div>
+      <AuthForm />
+    </div>
+  );
+}
+
+if (isRecovery) {
+  return (
+    <div className="app-shell auth-shell">
+      <div className="ambient-bg" aria-hidden="true">
+        <div className="blob blob-a" />
+        <div className="blob blob-b" />
+        <div className="grid-overlay" />
+      </div>
+      <ResetPasswordForm onDone={() => setIsRecovery(false)} />
+    </div>
+  );
+}
   if (showBootLanding) {
     return (
       <div className="app-shell landing-shell">
