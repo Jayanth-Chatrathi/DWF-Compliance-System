@@ -19,7 +19,7 @@ CORE_BACKEND_DIR = ROOT_DIR / "backend_python"
 if str(CORE_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(CORE_BACKEND_DIR))
 
-from process_dwf import process_dwf as run_full_pipeline
+from process_dwf import process_dwg as run_full_pipeline
 from query.engine import CADQueryEngine
 
 from .models import (
@@ -301,7 +301,7 @@ def _ensure_terminal_status(job_id: str, current: Dict[str, Any]) -> Dict[str, A
 
 def _run_pipeline(job_id: str) -> None:
     job_dir = _job_dir(job_id)
-    input_path = job_dir / "input.dwf"
+    input_path = job_dir / "input.dwg"
 
     try:
         _append_event(job_id, level="info", message="Starting full extraction pipeline", stage="Pipeline")
@@ -322,10 +322,15 @@ def _run_pipeline(job_id: str) -> None:
             )
 
         report = run_full_pipeline(
-            dwf_path=input_path,
+            dwg_path=input_path,
             output_dir=job_dir,
             domain_profile=DEFAULT_DOMAIN_PROFILE,
             progress_callback=_progress,
+            # Compliance evaluation is temporarily disabled here - an agentic AI step will
+            # replace it. Extraction/data-viewer artifacts (dxf_semantic, cad_model, spatial/
+            # knowledge models, etc.) are unaffected; compliance_report.json is simply not
+            # generated for now.
+            skip_compliance=True,
         )
 
         errors = report.get("errors", [])
@@ -369,13 +374,13 @@ def _run_pipeline(job_id: str) -> None:
 @router.post("/upload", response_model=UploadResponse)
 async def upload(file: UploadFile = File(...)) -> UploadResponse:
     filename = file.filename or ""
-    if not filename.lower().endswith(".dwf"):
-        raise HTTPException(status_code=400, detail="Only .dwf files are supported")
+    if not filename.lower().endswith(".dwg"):
+        raise HTTPException(status_code=400, detail="Only .dwg files are supported")
 
     job_id = uuid.uuid4().hex[:8]
     job_dir = _job_dir(job_id)
     job_dir.mkdir(parents=True, exist_ok=True)
-    input_path = job_dir / "input.dwf"
+    input_path = job_dir / "input.dwg"
 
     with input_path.open("wb") as out:
         while True:
@@ -392,7 +397,7 @@ async def upload(file: UploadFile = File(...)) -> UploadResponse:
 @router.post("/process/{job_id}", response_model=ProcessResponse)
 def process(job_id: str, background_tasks: BackgroundTasks) -> ProcessResponse:
     job_dir = _job_dir(job_id)
-    if not job_dir.exists() or not (job_dir / "input.dwf").exists():
+    if not job_dir.exists() or not (job_dir / "input.dwg").exists():
         raise HTTPException(status_code=404, detail="Job not found")
 
     current = _read_json(_status_path(job_id)) if _status_path(job_id).exists() else {}

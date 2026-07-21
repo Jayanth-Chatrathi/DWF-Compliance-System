@@ -1,12 +1,9 @@
-"""End-to-end processing pipeline interfaces and orchestrator."""
+"""Pipeline support utilities (determinism/compare tooling; see process_dwf.py for the live orchestrator)."""
 
 from .models import PipelineConfig, PipelineResult, PipelineStageStatus
-from .processor import CADKnowledgeModelBuilder, PipelineProcessor
 
 __all__ = [
-    "CADKnowledgeModelBuilder",
     "PipelineConfig",
-    "PipelineProcessor",
     "PipelineResult",
     "PipelineStageStatus",
 ]

@@ -24,15 +24,11 @@ DWF -> CloudConvert API -> DXF -> ezdxf parser -> CAD entities -> CAD knowledge 
   - Optional container-discovery fallback support.
 - extractor/
   - Optional legacy extraction fallback support.
-- fallback/w2d/
-  - Isolated legacy W2D reverse-engineering fallback modules.
-  - Not part of primary pipeline.
 
 ## Cleanup Policy
 
-- W2D reverse-engineering is deprecated as a primary path.
-- Experimental W2D opcode/corpus heuristics are isolated under fallback/w2d.
-- Active pipeline code must not import from fallback/w2d.
+- W2D reverse-engineering is deprecated and has been removed (was previously isolated under
+  fallback/w2d with zero live imports; deleted 2026-07-21 — see wiki/known-issues-history.md).
 
 ## Testing
 

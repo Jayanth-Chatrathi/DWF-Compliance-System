@@ -1,0 +1,695 @@
+"""DWG parser backed by Aspose.CAD for Python (local, in-process, no CloudConvert/DXF step).
+
+Replaces the CloudConvert -> DXF -> ezdxf path in dxf/parser.py for DWG-only input. Produces the
+same DXFParseResult / NormalizedEntity contract as dxf.parser.EzdxfParser so everything downstream
+(cad/, geometry/, spatial/, knowledge/, compliance/) is unchanged.
+
+Every property name and object-model detail referenced below was confirmed by live introspection
+against aspose-cad==26.6 in this repo's .venv (docs.aspose.com/reference.aspose.com pages were
+unreliable to scrape directly - some 504'd, and none mentioned the .NET-casting requirement).
+Key findings from that verification pass, since they're not obvious from the docs:
+
+- aspose.cad.Image.load() returns a base `Image`; entities/layers/block_entities/header are only
+  visible after `aspose.pycore.cast(CadImage, image)`.
+- Individual entities likewise come back as the base `CadEntityBase`; must cast() to the concrete
+  subtype. The Python-side `type_name` is an opaque int (a `CadObjectTypeName` value), not a class
+  name - the reliable discriminator is `str(entity.get_type()).rsplit(".", 1)[-1]` (the .NET
+  runtime type name).
+- `CadImage.unit_type` is NOT a reliable equivalent of DXF's $INSUNITS: it's a flags bitmask that
+  did not correspond 1:1 to $INSUNITS in testing (e.g. round-tripping the same geometry through
+  DXF fixtures with $INSUNITS=4 (mm) vs $INSUNITS=1 (inches) produced different unit_type bitmasks
+  - METER|CENTIMETER vs METER|FOOT - neither of which is "millimeters" or "inches"), and
+  `CadImage.header` does not expose $INSUNITS in the Python API surface at all (its
+  `CadHeader.summary_info` was None in every test load). Unlike
+  dxf.parser.resolve_document_unit_scale(), there is currently no verified way to resolve the
+  source drawing's real unit here. All geometry is therefore emitted as raw DWG units with an
+  explicit assumption + warning (see _UNIT_ASSUMPTION_WARNING) rather than a silent guess -
+  revisit if Aspose exposes a header-variable API in a future release.
+- Coordinates are NOT rescaled by Aspose based on drawing units (verified: identical line-endpoint
+  values were returned regardless of $INSUNITS), consistent with the above.
+- Per-entity `layout_tab_name` (present on every `CadEntityBase`) is None for model-space entities
+  and set to the layout name for paper-space entities - this is what dwg/pages.py uses to segment
+  pages, instead of the paper-space/block-sheet/spatial-clustering fallback chain dxf/pages.py
+  needs (that chain exists because ezdxf's layout API is heavier to work with for this purpose;
+  Aspose's per-entity tag makes it unnecessary here).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence
+
+from dxf.blocks import BlockCatalog, BlockDefinition
+from dxf.entities import NormalizedEntity, NormalizedEntityType
+from dxf.layers import LayerCatalog, LayerDefinition
+from dxf.parser import DXFParseResult, EzdxfParser
+
+LOGGER = logging.getLogger(__name__)
+
+_UNIT_ASSUMPTION_WARNING = (
+    "DWG source units could not be resolved via Aspose.CAD's Python API (no reliable $INSUNITS "
+    "equivalent is exposed - see dwg/parser.py module docstring); assuming the drawing is already "
+    "authored in millimeters. Verify measurements/compliance results if the source drawing uses "
+    "different units."
+)
+
+_MAX_BLOCK_EXPANSION_DEPTH = 5
+
+
+class AsposeDwgParser:
+    """Aspose.CAD-backed parser matching the dxf.parser.DXFParser protocol."""
+
+    def __init__(
+        self,
+        write_semantic_output: bool = True,
+        output_filename: str = "dwg_semantic.json",
+        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    ) -> None:
+        self._write_semantic_output = write_semantic_output
+        self._output_filename = output_filename
+        self._progress_callback = progress_callback
+
+    def _emit(self, name: str, details: Optional[Dict[str, Any]] = None) -> None:
+        if self._progress_callback is None:
+            return
+        self._progress_callback(name, details or {})
+
+    def parse(self, dwg_path: Path) -> DXFParseResult:
+        result = DXFParseResult(source_path=dwg_path)
+        LOGGER.info("Parsing DWG file: %s", dwg_path)
+        self._emit("DWG parse started", {"path": str(dwg_path)})
+
+        try:
+            import aspose.cad as cad
+            from aspose.cad.fileformats.cad import CadImage
+            from aspose.pycore import cast
+        except ImportError as exc:  # noqa: BLE001
+            result.errors.append(
+                f"aspose-cad is not installed (pip install aspose-cad): {exc}"
+            )
+            self._emit("DWG read failed", {"error": str(exc)})
+            return result
+
+        _apply_license_if_configured(cad, result)
+
+        try:
+            image = cad.Image.load(str(dwg_path))
+            cad_image = cast(CadImage, image)
+        except Exception as exc:  # noqa: BLE001
+            result.errors.append(f"Failed to read DWG: {exc}")
+            self._emit("DWG read failed", {"error": str(exc)})
+            return result
+
+        result.source_unit = "UNITLESS_ASSUMED_MM"
+        result.unit_scale_to_mm = 1.0
+        result.insunits_code = -1
+        result.warnings.append(_UNIT_ASSUMPTION_WARNING)
+        self._emit("Resolved drawing units", {"assumption": result.source_unit})
+
+        self._emit("Extracting layers")
+        result.layers = self._extract_layers(cad_image)
+        self._emit("Layers extracted", {"count": len(result.layers.layers)})
+
+        self._emit("Extracting blocks")
+        result.blocks = self._extract_blocks(cad_image, result)
+        self._emit("Blocks extracted", {"count": len(result.blocks.definitions)})
+
+        self._emit("Extracting modelspace/paperspace entities")
+        model_entities = self._extract_entities(cad_image, result)
+        result.entities.extend(model_entities)
+        self._emit("Entities extracted", {"count": len(result.entities)})
+
+        if self._write_semantic_output:
+            output_path = dwg_path.parent / self._output_filename
+            self.write_semantic_json(result, output_path)
+            self._emit("Semantic JSON written", {"path": str(output_path)})
+
+        self._emit("DWG parse completed", {"entity_count": len(result.entities)})
+        return result
+
+    def write_semantic_json(self, result: DXFParseResult, output_path: Path) -> None:
+        """Write normalized semantic JSON output for downstream CAD pipeline."""
+        payload = {
+            "source_file": str(result.source_path),
+            "entity_count": len(result.entities),
+            "layer_count": len(result.layers.layers),
+            "units": {
+                "source_unit": result.source_unit,
+                "scale_to_mm": result.unit_scale_to_mm,
+                "insunits_code": result.insunits_code,
+                "canonical_unit": "MILLIMETERS",
+            },
+            "layers": [
+                {
+                    "name": layer.name,
+                    "color": layer.color,
+                    "linetype": layer.linetype,
+                    "lineweight": layer.lineweight,
+                    "is_off": layer.is_off,
+                    "is_frozen": layer.is_frozen,
+                }
+                for layer in result.layers.layers.values()
+            ],
+            "entities": [EzdxfParser._to_semantic_entity(e) for e in result.entities],  # pylint: disable=protected-access
+            "warnings": list(result.warnings),
+            "errors": list(result.errors),
+        }
+        output_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        LOGGER.info("DWG semantic output written to %s", output_path)
+
+    # -- layers / blocks -----------------------------------------------------
+
+    def _extract_layers(self, cad_image: Any) -> LayerCatalog:
+        catalog = LayerCatalog()
+        for layer in cad_image.layers:
+            catalog.add(
+                LayerDefinition(
+                    name=str(getattr(layer, "name", "0") or "0"),
+                    color=getattr(layer, "color_id", None),
+                    linetype=getattr(layer, "line_type_name", None),
+                    lineweight=getattr(layer, "line_weight", None),
+                    is_off=False,
+                    is_frozen=False,
+                )
+            )
+        return catalog
+
+    def _extract_blocks(self, cad_image: Any, result: DXFParseResult) -> BlockCatalog:
+        catalog = BlockCatalog()
+        names = list(cad_image.block_entities.keys_typed)
+        blocks = list(cad_image.block_entities.values_typed)
+
+        for name, block in zip(names, blocks):
+            if name.startswith("*"):
+                continue
+
+            entities: List[NormalizedEntity] = []
+            for e in block.entities:
+                normalized = self._normalize_entity(e, result, is_block_context=True)
+                if normalized is not None:
+                    entities.append(normalized)
+
+            base_point = _point_xyz(getattr(block, "base_point", None))
+            block_def = BlockDefinition(name=name, base_point=base_point, entities=entities)
+            catalog.add(block_def)
+
+            result.entities.append(
+                NormalizedEntity(
+                    entity_id=f"BLOCK:{name}",
+                    entity_type=NormalizedEntityType.BLOCK,
+                    layer="0",
+                    geometry={"base_point": base_point},
+                    properties={"name": name, "entity_count": len(entities), "object_id": f"BLOCK:{name}"},
+                    source={"format": "DWG", "handle": getattr(block, "block_handle", None)},
+                    source_handle=getattr(block, "block_handle", None),
+                    evidence=["block_definition"],
+                )
+            )
+
+        return catalog
+
+    # -- entities -------------------------------------------------------------
+
+    def _extract_entities(self, cad_image: Any, result: DXFParseResult) -> List[NormalizedEntity]:
+        entities: List[NormalizedEntity] = []
+        for e in cad_image.entities:
+            normalized = self._normalize_entity(e, result)
+            if normalized is not None:
+                entities.append(normalized)
+            if _short_type_name(e) == "CadInsertObject":
+                entities.extend(self._expand_insert_entities(e, result))
+        return entities
+
+    def _normalize_entity(
+        self,
+        entity: Any,
+        result: DXFParseResult,
+        is_block_context: bool = False,
+    ) -> Optional[NormalizedEntity]:
+        from aspose.pycore import cast
+
+        type_name = _short_type_name(entity)
+        handle = getattr(entity, "object_handle", None)
+        layer = str(getattr(entity, "layer_name", "0") or "0")
+        source_page = getattr(entity, "layout_tab_name", None) or "Model"
+
+        common_props: Dict[str, Any] = {
+            "color": getattr(entity, "color_id", None),
+            "linetype": getattr(entity, "line_type_name", None),
+            "lineweight": getattr(entity, "line_weight", None),
+            "handle": handle,
+            "object_id": handle,
+            "in_block_context": is_block_context,
+            "source_page": source_page,
+        }
+
+        if type_name == "CadLine":
+            from aspose.cad.fileformats.cad.cadobjects import CadLine
+
+            line = cast(CadLine, entity)
+            geometry = {"start": _point_xyz(line.first_point), "end": _point_xyz(line.second_point)}
+            return self._mk_entity(handle, NormalizedEntityType.LINE, layer, geometry, common_props)
+
+        if type_name == "CadLwPolyline":
+            from aspose.cad.fileformats.cad.cadobjects import CadLwPolyline
+
+            poly = cast(CadLwPolyline, entity)
+            points = [[p.x, p.y] for p in poly.coordinates]
+            bulges = list(poly.bugle) if points else []
+            if len(bulges) < len(points):
+                bulges.extend([0.0] * (len(points) - len(bulges)))
+            closed = bool(int(poly.flag or 0) & 1)
+            geometry = {"points": points, "bulges": bulges[: len(points)], "closed": closed}
+            return self._mk_entity(handle, NormalizedEntityType.LWPOLYLINE, layer, geometry, common_props)
+
+        if type_name in {"CadPolyline", "CadPolyline3D"}:
+            points, bulges = self._polyline_vertices(entity)
+            closed = bool(int(getattr(entity, "flag", 0) or 0) & 1)
+            geometry = {"points": points, "bulges": bulges, "closed": closed}
+            return self._mk_entity(handle, NormalizedEntityType.POLYLINE, layer, geometry, common_props)
+
+        if type_name == "CadCircle":
+            from aspose.cad.fileformats.cad.cadobjects import CadCircle
+
+            circle = cast(CadCircle, entity)
+            geometry = {"center": _point_xyz(circle.center_point), "radius": float(circle.radius)}
+            return self._mk_entity(handle, NormalizedEntityType.CIRCLE, layer, geometry, common_props)
+
+        if type_name == "CadArc":
+            from aspose.cad.fileformats.cad.cadobjects import CadArc
+
+            arc = cast(CadArc, entity)
+            geometry = {
+                "center": _point_xyz(arc.center_point),
+                "radius": float(arc.radius),
+                "start_angle": float(arc.start_angle),
+                "end_angle": float(arc.end_angle),
+            }
+            return self._mk_entity(handle, NormalizedEntityType.ARC, layer, geometry, common_props)
+
+        if type_name == "CadText":
+            from aspose.cad.fileformats.cad.cadobjects import CadText
+
+            text = cast(CadText, entity)
+            geometry = {
+                "insert": _point_xyz(text.first_alignment),
+                "rotation": float(getattr(text, "text_rotation", 0.0) or 0.0),
+                "height": float(getattr(text, "text_height", 0.0) or 0.0),
+            }
+            return self._mk_entity(
+                handle,
+                NormalizedEntityType.TEXT,
+                layer,
+                geometry,
+                common_props,
+                text_content=str(getattr(text, "default_value", "") or ""),
+            )
+
+        if type_name == "CadInsertObject":
+            from aspose.cad.fileformats.cad.cadobjects import CadInsertObject
+
+            insert = cast(CadInsertObject, entity)
+            geometry = {
+                "insert": _point_xyz(insert.insertion_point),
+                "rotation": float(getattr(insert, "rotation_angle", 0.0) or 0.0),
+                "scale": [
+                    float(getattr(insert, "scale_x", 1.0) or 1.0),
+                    float(getattr(insert, "scale_y", 1.0) or 1.0),
+                    float(getattr(insert, "scale_z", 1.0) or 1.0),
+                ],
+            }
+            common_props["block_name"] = str(getattr(insert, "name", "") or "")
+            return self._mk_entity(handle, NormalizedEntityType.INSERT, layer, geometry, common_props)
+
+        # Best-effort mappings for less-common types: any attribute-access
+        # failure degrades to a visible warning instead of crashing the parse,
+        # since these are not load-bearing for wall/door/room detection the
+        # way LINE/LWPOLYLINE/POLYLINE/INSERT/CIRCLE/ARC/TEXT are.
+        try:
+            best_effort = self._normalize_best_effort(type_name, entity, cast, handle, layer, common_props)
+            if best_effort is not None:
+                return best_effort
+        except Exception as exc:  # noqa: BLE001
+            result.warnings.append(f"Failed to normalize {type_name} (handle={handle}): {exc}")
+            return None
+
+        result.warnings.append(f"Unsupported DWG entity type: {type_name}")
+        return None
+
+    def _normalize_best_effort(
+        self,
+        type_name: str,
+        entity: Any,
+        cast: Callable[[Any, Any], Any],
+        handle: Optional[str],
+        layer: str,
+        common_props: Dict[str, Any],
+    ) -> Optional[NormalizedEntity]:
+        if type_name == "CadEllipse":
+            from aspose.cad.fileformats.cad.cadobjects import CadEllipse
+
+            ellipse = cast(CadEllipse, entity)
+            geometry = {
+                "center": _point_xyz(ellipse.center_point),
+                "ratio": float(getattr(ellipse, "axis_ratio", 1.0) or 1.0),
+            }
+            return self._mk_entity(handle, NormalizedEntityType.ELLIPSE, layer, geometry, common_props)
+
+        if type_name == "CadSpline":
+            from aspose.cad.fileformats.cad.cadobjects import CadSpline
+
+            spline = cast(CadSpline, entity)
+            fit_pts = [_point_xyz(p) for p in (spline.fit_points or [])]
+            ctrl_pts = [_point_xyz(p) for p in (spline.control_points or [])]
+            geometry = {
+                "degree": int(getattr(spline, "degree", 3) or 3),
+                "fit_points": fit_pts,
+                "control_points": ctrl_pts,
+                "closed": bool(getattr(spline, "closed", False)),
+            }
+            return self._mk_entity(handle, NormalizedEntityType.SPLINE, layer, geometry, common_props)
+
+        if type_name == "CadMText":
+            from aspose.cad.fileformats.cad.cadobjects import CadMText
+
+            mtext = cast(CadMText, entity)
+            geometry = {
+                "insert": _point_xyz(mtext.insertion_point),
+                "char_height": float(getattr(mtext, "initial_text_height", 0.0) or 0.0),
+                "rotation": math.degrees(float(getattr(mtext, "rotation_angle_rad", 0.0) or 0.0)),
+            }
+            return self._mk_entity(
+                handle,
+                NormalizedEntityType.MTEXT,
+                layer,
+                geometry,
+                common_props,
+                text_content=str(getattr(mtext, "full_text", "") or getattr(mtext, "text", "") or ""),
+            )
+
+        if type_name.startswith("Cad") and "Hatch" in type_name:
+            hatch = entity
+            path_count = len(list(getattr(hatch, "boundary_paths", []) or []))
+            geometry = {"path_count": path_count}
+            common_props["pattern_name"] = getattr(hatch, "pattern_name", "")
+            return self._mk_entity(handle, NormalizedEntityType.HATCH, layer, geometry, common_props)
+
+        if type_name.startswith("Cad") and "Dimension" in type_name:
+            from aspose.cad.fileformats.cad.cadobjects import CadDimensionBase
+
+            dim = cast(CadDimensionBase, entity)
+            geometry = {
+                "defpoint": _point_xyz(getattr(dim, "definition_point", None)),
+                "text_midpoint": _point_xyz(getattr(dim, "middle_text_location", None)),
+                "angle": float(getattr(dim, "text_rotation_angle", 0.0) or 0.0),
+            }
+            return self._mk_entity(handle, NormalizedEntityType.DIMENSION, layer, geometry, common_props)
+
+        return None
+
+    def _polyline_vertices(self, entity: Any) -> "tuple[List[List[float]], List[float]]":
+        """Old-style POLYLINE vertices are child objects (Cad2DVertex/Cad3DVertex),
+        not inline coordinates like LWPOLYLINE - see module docstring verification notes.
+        Each child arrives as the base CadEntityBase wrapper (same cast requirement as
+        top-level entities) so it must be cast to CadVertexBase to reach location_point/bugle."""
+        from aspose.cad.fileformats.cad.cadobjects.vertices import CadVertexBase
+        from aspose.pycore import cast
+
+        points: List[List[float]] = []
+        bulges: List[float] = []
+        for child in getattr(entity, "child_objects", []) or []:
+            child_type = _short_type_name(child)
+            if "Vertex" not in child_type:
+                continue
+            vertex = cast(CadVertexBase, child)
+            location = getattr(vertex, "location_point", None)
+            if location is None:
+                continue
+            points.append(_point_xyz(location))
+            bulges.append(float(getattr(vertex, "bugle", 0.0) or 0.0))
+        return points, bulges
+
+    # -- block/INSERT expansion ------------------------------------------------
+
+    def _expand_insert_entities(self, insert_entity: Any, result: DXFParseResult) -> List[NormalizedEntity]:
+        from aspose.cad.fileformats.cad.cadobjects import CadInsertObject
+        from aspose.pycore import cast
+
+        insert = cast(CadInsertObject, insert_entity)
+        block_name = str(getattr(insert, "name", "") or "")
+        if not block_name:
+            return []
+        block_def = result.blocks.get(block_name)
+        if block_def is None:
+            result.warnings.append(f"INSERT references missing block definition: {block_name}")
+            return []
+
+        insert_handle = getattr(insert, "object_handle", None)
+        layer = str(getattr(insert, "layer_name", "0") or "0")
+        insert_point = _point_xyz(insert.insertion_point)
+        rotation = float(getattr(insert, "rotation_angle", 0.0) or 0.0)
+        scale = [
+            float(getattr(insert, "scale_x", 1.0) or 1.0),
+            float(getattr(insert, "scale_y", 1.0) or 1.0),
+            float(getattr(insert, "scale_z", 1.0) or 1.0),
+        ]
+        return self._expand_block_definition(
+            block_def,
+            result,
+            insert_handle=insert_handle,
+            target_layer=layer,
+            tx=insert_point[0],
+            ty=insert_point[1],
+            tz=insert_point[2],
+            rotation_deg=rotation,
+            sx=scale[0],
+            sy=scale[1],
+            sz=scale[2],
+            depth=0,
+        )
+
+    def _expand_block_definition(
+        self,
+        block_def: BlockDefinition,
+        result: DXFParseResult,
+        insert_handle: Optional[str],
+        target_layer: str,
+        tx: float,
+        ty: float,
+        tz: float,
+        rotation_deg: float,
+        sx: float,
+        sy: float,
+        sz: float,
+        depth: int,
+    ) -> List[NormalizedEntity]:
+        if depth > _MAX_BLOCK_EXPANSION_DEPTH:
+            result.warnings.append(f"Max block expansion depth reached for block: {block_def.name}")
+            return []
+
+        expanded: List[NormalizedEntity] = []
+        base = block_def.base_point
+
+        for idx, block_entity in enumerate(block_def.entities):
+            transformed_geometry = _transform_geometry(
+                block_entity.geometry,
+                tx=tx,
+                ty=ty,
+                tz=tz,
+                rotation_deg=rotation_deg,
+                sx=sx,
+                sy=sy,
+                sz=sz,
+                base_point=base,
+            )
+
+            props = dict(block_entity.properties)
+            props.update(
+                {
+                    "expanded_from_block": block_def.name,
+                    "insert_handle": insert_handle,
+                    "insert_location": [tx, ty, tz],
+                    "insert_rotation": rotation_deg,
+                    "insert_scale": [sx, sy, sz],
+                    "provenance": {
+                        "block_name": block_def.name,
+                        "insert_handle": insert_handle,
+                        "block_entity_id": block_entity.entity_id,
+                    },
+                }
+            )
+
+            expanded_entity = NormalizedEntity(
+                entity_id=f"EXP:{insert_handle or block_def.name}:{idx}:{block_entity.entity_id}",
+                entity_type=block_entity.entity_type,
+                layer=target_layer or block_entity.layer,
+                geometry=transformed_geometry,
+                properties=props,
+                source={
+                    "format": "DWG",
+                    "handle": block_entity.source_handle,
+                    "insert_handle": insert_handle,
+                    "block": block_def.name,
+                },
+                text_content=block_entity.text_content,
+                source_handle=block_entity.source_handle,
+                evidence=list(block_entity.evidence) + ["expanded_from_insert"],
+            )
+            expanded.append(expanded_entity)
+
+            if block_entity.entity_type == NormalizedEntityType.INSERT:
+                nested_name = str(block_entity.properties.get("block_name", ""))
+                nested_def = result.blocks.get(nested_name)
+                if nested_def is None:
+                    continue
+                nested_insert = transformed_geometry.get("insert", [tx, ty, tz])
+                nested_rotation = float(transformed_geometry.get("rotation", 0.0))
+                nested_scale = transformed_geometry.get("scale", [1.0, 1.0, 1.0])
+                expanded.extend(
+                    self._expand_block_definition(
+                        nested_def,
+                        result,
+                        insert_handle=insert_handle,
+                        target_layer=target_layer,
+                        tx=float(nested_insert[0]),
+                        ty=float(nested_insert[1]),
+                        tz=float(nested_insert[2] if len(nested_insert) > 2 else 0.0),
+                        rotation_deg=nested_rotation,
+                        sx=float(nested_scale[0]),
+                        sy=float(nested_scale[1]),
+                        sz=float(nested_scale[2] if len(nested_scale) > 2 else 1.0),
+                        depth=depth + 1,
+                    )
+                )
+
+        return expanded
+
+    def _mk_entity(
+        self,
+        handle: Optional[str],
+        entity_type: NormalizedEntityType,
+        layer: str,
+        geometry: Dict[str, Any],
+        properties: Dict[str, Any],
+        text_content: Optional[str] = None,
+    ) -> NormalizedEntity:
+        entity_id = handle or f"{entity_type.value}:{layer}:{id(geometry)}"
+        return NormalizedEntity(
+            entity_id=str(entity_id),
+            entity_type=entity_type,
+            layer=layer,
+            geometry=geometry,
+            properties=properties,
+            source={"format": "DWG", "handle": handle},
+            text_content=text_content,
+            source_handle=handle,
+            evidence=["aspose_cad_normalized"],
+        )
+
+
+_LICENSE_APPLIED = False
+
+
+def _apply_license_if_configured(cad_module: Any, result: DXFParseResult) -> None:
+    """Load an Aspose.CAD license from ASPOSE_CAD_LICENSE_PATH if set, so production runs
+    aren't limited to evaluation mode (unlicensed use is fine for development/testing - see
+    dwg/parser.py module docstring - but real deployments need a purchased license)."""
+    global _LICENSE_APPLIED
+    if _LICENSE_APPLIED:
+        return
+    license_path = os.getenv("ASPOSE_CAD_LICENSE_PATH", "").strip()
+    if not license_path:
+        return
+    try:
+        cad_module.License().set_license(license_path)
+        _LICENSE_APPLIED = True
+    except Exception as exc:  # noqa: BLE001
+        result.warnings.append(f"Failed to apply Aspose.CAD license from {license_path}: {exc}")
+
+
+def _short_type_name(entity: Any) -> str:
+    """The reliable .NET-runtime-backed discriminator for an entity's concrete type -
+    see module docstring for why this is needed instead of the Python-side type_name int."""
+    try:
+        return str(entity.get_type()).rsplit(".", 1)[-1]
+    except Exception:  # noqa: BLE001
+        return type(entity).__name__
+
+
+def _point_xyz(point: Any) -> List[float]:
+    if point is None:
+        return [0.0, 0.0, 0.0]
+    x = float(getattr(point, "x", 0.0) or 0.0)
+    y = float(getattr(point, "y", 0.0) or 0.0)
+    z = float(getattr(point, "z", 0.0) or 0.0)
+    return [x, y, z]
+
+
+# -- pure transform math (ported from dxf.parser.EzdxfParser; duplicated rather than
+# shared to avoid touching the well-tested ezdxf path for this new backend) -----------
+
+
+def _transform_geometry(
+    geometry: Dict[str, Any],
+    tx: float,
+    ty: float,
+    tz: float,
+    rotation_deg: float,
+    sx: float,
+    sy: float,
+    sz: float,
+    base_point: List[float],
+) -> Dict[str, Any]:
+    out: Dict[str, Any] = dict(geometry)
+    keys_point = ["start", "end", "center", "insert", "position", "defpoint", "text_midpoint"]
+    keys_points = ["points", "fit_points", "control_points"]
+
+    for key in keys_point:
+        if key in out and isinstance(out[key], list):
+            out[key] = _transform_point(out[key], tx, ty, tz, rotation_deg, sx, sy, sz, base_point)
+
+    for key in keys_points:
+        if key in out and isinstance(out[key], list):
+            out[key] = [
+                _transform_point(p, tx, ty, tz, rotation_deg, sx, sy, sz, base_point)
+                for p in out[key]
+                if isinstance(p, list)
+            ]
+
+    if "radius" in out:
+        out["radius"] = float(out["radius"]) * ((abs(sx) + abs(sy)) / 2.0)
+
+    if "scale" in out and isinstance(out["scale"], list):
+        s = out["scale"] + [1.0, 1.0, 1.0]
+        out["scale"] = [float(s[0]) * sx, float(s[1]) * sy, float(s[2]) * sz]
+
+    if "rotation" in out:
+        out["rotation"] = float(out["rotation"]) + rotation_deg
+
+    return out
+
+
+def _transform_point(
+    point: List[float],
+    tx: float,
+    ty: float,
+    tz: float,
+    rotation_deg: float,
+    sx: float,
+    sy: float,
+    sz: float,
+    base_point: List[float],
+) -> List[float]:
+    p = point + [0.0, 0.0, 0.0]
+    b = base_point + [0.0, 0.0, 0.0]
+    x = (float(p[0]) - float(b[0])) * sx
+    y = (float(p[1]) - float(b[1])) * sy
+    z = (float(p[2]) - float(b[2])) * sz
+    theta = math.radians(rotation_deg)
+    xr = x * math.cos(theta) - y * math.sin(theta)
+    yr = x * math.sin(theta) + y * math.cos(theta)
+    return [round(xr + tx, 6), round(yr + ty, 6), round(z + tz, 6)]

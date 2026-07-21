@@ -1,7 +1,7 @@
-# Python dependencies for DWF Compliance System (DXF-first architecture)
+# Python dependencies for DWF Compliance System (DWG-first architecture via Aspose.CAD)
 
 # Runtime dependencies
-requests>=2.31
+aspose-cad>=26.6
 ezdxf>=1.3
 rtree>=1.3
 

@@ -232,6 +232,9 @@ body {
   animation: blobDrift 24s ease-in-out infinite;
   /* Light: more visible (creates beautiful colored washes) */
   opacity: 0.22;
+  will-change: transform;
+  backface-visibility: hidden;
+  transform: translateZ(0);
 }
 
 :root[data-theme="dark"] .blob { opacity: 0.18; }
@@ -369,12 +372,7 @@ body {
   animation: revealUp 700ms 200ms var(--easing) both, gradientShift 7s ease 900ms infinite;
 }
 
-.welcome-dynamic::after {
-  content: "|";
-  color: var(--primary-light);
-  animation: caretBlink 1s steps(1) infinite;
-  font-weight: 300;
-}
+.welcome-dynamic::after {   content: "";   display: inline-block;   width: 0.06em;   height: 0.8em;   margin-left: 4px;   vertical-align: -0.06em;   background: var(--primary-light);   animation: caretBlink 1s steps(1) infinite;   will-change: opacity;   backface-visibility: hidden;   transform: translateZ(0); }
 
 .landing-subtitle {
   margin: 0;

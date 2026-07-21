@@ -101,11 +101,6 @@ def apply_relationships(page_geometry: PageGeometry) -> NormalizedPageGeometry:
 - **Testing**: `npm run test`
 - **Build**: `npm run build` (no errors allowed)
 
-### C++ (if modifying dwf_extractor_cpp)
-
-- **Compilation**: `cmake . && make` (no warnings)
-- **Code style**: Follow existing patterns (snake_case for functions, UPPER_CASE for constants)
-
 ## Testing Standards
 
 ### Unit Tests
@@ -189,4 +184,4 @@ See [SETUP.md](SETUP.md) for environment setup help.
 
 Review [INTEGRATION_GUIDE.md](INTEGRATION_GUIDE.md) for API usage patterns.
 
-Check the [docs/archived/](docs/archived/) folder for historical implementation notes.
+See [wiki/index.md](wiki/index.md) for synthesized project history and architecture context.

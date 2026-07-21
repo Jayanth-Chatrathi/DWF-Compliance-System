@@ -1,7 +1,13 @@
-"""End-to-end DWF processing CLI.
+"""End-to-end DWG processing CLI.
 
 Usage:
-    python process_dwf.py drawing.dwf
+    python process_dwf.py drawing.dwg
+
+Reads DWG directly via Aspose.CAD (dwg/parser.py) - no CloudConvert/DXF conversion step. The
+"dxf_semantic.json" / "conversion_status" naming below is kept as a stable artifact/report
+contract (api/routes.py and the frontend read it) even though the source is now DWG, not DXF; see
+dwg/parser.py's module docstring for what "conversion_status" now actually gates (a successful DWG
+read, not a format conversion job).
 """
 
 from __future__ import annotations
@@ -11,7 +17,6 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 import sys
 import time
 from pathlib import Path
@@ -22,11 +27,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cad.knowledge import KnowledgeBuilder
 from compliance.engine import evaluate_knowledge_model_file, evaluate_knowledge_model_file_with_rules
 from compliance.report import write_report
-from conversion.client import ConversionClient
-from conversion.cloudconvert import CloudConvertClient
-from conversion.models import ConversionRequest
-from dxf.pages import segment_dxf_pages
-from dxf.parser import DXFParser, DXFParseResult, EzdxfParser
+from dwg.pages import segment_dwg_pages
+from dwg.parser import AsposeDwgParser
+from dxf.parser import DXFParser, DXFParseResult
 from entity_store.registry import EntityRegistry
 from geometry.normalizer import normalize_pages_directory
 from knowledge.builder import build_knowledge_model
@@ -109,7 +112,6 @@ def _build_entity_registry(pages: List[Any], output_path: Path) -> EntityRegistr
             raw = entity.to_dict()
             raw["page_id"] = page_id
             global_id = registry.register(raw)
-            old_id = entity.id
             entity.id = global_id
 
         local_to_global = {
@@ -181,23 +183,21 @@ def _write_run_manifest(
     output_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 
-def process_dwf(
-    dwf_path: Path,
+def process_dwg(
+    dwg_path: Path,
     output_dir: Path = Path("output"),
-    conversion_client: Optional[ConversionClient] = None,
-    dxf_parser: Optional[DXFParser] = None,
+    dwg_parser: Optional[DXFParser] = None,
     regulation_rules_path: Optional[Path] = None,
     domain_profile: str = "building",
-    preconverted_dxf_path: Optional[Path] = None,
     spatial_index_backend: Optional[str] = None,
     normalize_workers: Optional[int] = None,
     progress_callback: Optional[ProgressCallback] = None,
+    skip_compliance: bool = False,
 ) -> Dict[str, Any]:
-    """Run full DWF processing pipeline and write all required output artifacts."""
+    """Run full DWG processing pipeline and write all required output artifacts."""
     start = time.perf_counter()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    converted_dxf_path = output_dir / "converted.dxf"
     semantic_path = output_dir / "dxf_semantic.json"
     page_semantic_path = output_dir / "semantic" / "page_semantic.json"
     entity_registry_path = output_dir / "entity_registry.json"
@@ -224,7 +224,7 @@ def process_dwf(
                 resolved_normalize_workers = None
 
     report: Dict[str, Any] = {
-        "source_file": str(dwf_path),
+        "source_file": str(dwg_path),
         "conversion_status": "not_run",
         "entity_counts": {
             "normalized_entities": 0,
@@ -239,12 +239,10 @@ def process_dwf(
         "inputs": {
             "regulation_rules": str(regulation_rules_path) if regulation_rules_path else None,
             "domain_profile": domain_profile,
-            "preconverted_dxf": str(preconverted_dxf_path) if preconverted_dxf_path else None,
             "spatial_index_backend": resolved_spatial_backend,
             "normalize_workers": resolved_normalize_workers,
         },
         "outputs": {
-            "converted_dxf": str(converted_dxf_path),
             "dxf_semantic": str(semantic_path),
             "page_semantic": str(page_semantic_path),
             "entity_registry": str(entity_registry_path),
@@ -261,13 +259,16 @@ def process_dwf(
     }
 
     try:
-        _emit_progress(progress_callback, "Pipeline", "Pipeline started", 12, {"source_file": str(dwf_path)})
-        if not dwf_path.exists():
-            raise FileNotFoundError(f"DWF file not found: {dwf_path}")
+        _emit_progress(progress_callback, "Pipeline", "Pipeline started", 12, {"source_file": str(dwg_path)})
+        if not dwg_path.exists():
+            raise FileNotFoundError(f"DWG file not found: {dwg_path}")
 
-        parser = dxf_parser or EzdxfParser(
-            write_semantic_output=True,
-            output_filename="dxf_semantic.json",
+        # write_semantic_output=False: AsposeDwgParser would otherwise write next to
+        # dwg_path (the source file's own directory), not output_dir - the source file
+        # no longer gets copied into output_dir first now that there's no conversion
+        # step, so the semantic JSON is written explicitly to semantic_path below instead.
+        parser = dwg_parser or AsposeDwgParser(
+            write_semantic_output=False,
             progress_callback=lambda name, details: _emit_progress(
                 progress_callback,
                 "Extracting CAD entities",
@@ -277,71 +278,31 @@ def process_dwf(
             ),
         )
 
-        if preconverted_dxf_path is not None:
-            if not preconverted_dxf_path.exists():
-                raise FileNotFoundError(f"Preconverted DXF file not found: {preconverted_dxf_path}")
-            report["conversion_status"] = "completed"
-            _emit_progress(
-                progress_callback,
-                "Converting DWF -> DXF",
-                "Using preconverted DXF",
-                28,
-                {"output_path": str(preconverted_dxf_path)},
-            )
-            if preconverted_dxf_path.resolve() != converted_dxf_path.resolve():
-                shutil.copyfile(preconverted_dxf_path, converted_dxf_path)
-        else:
-            client = conversion_client or CloudConvertClient()
-            _emit_progress(progress_callback, "Converting DWF -> DXF", "Submitting conversion job", 18)
+        _emit_progress(progress_callback, "Extracting CAD entities", "Parsing DWG", 35, {"dwg": str(dwg_path)})
 
-            conversion = client.convert(ConversionRequest(source_path=dwf_path))
-            if not conversion.ok or conversion.output_path is None:
-                report["conversion_status"] = "failed"
-                report["errors"].extend(conversion.errors or ["CloudConvert conversion failed"])
-                report["warnings"].extend(conversion.warnings)
-                _emit_progress(
-                    progress_callback,
-                    "Converting DWF -> DXF",
-                    "Conversion failed",
-                    100,
-                    {"errors": list(report["errors"])} ,
-                )
-                return report
-
-            report["conversion_status"] = "completed"
-            report["warnings"].extend(conversion.warnings)
-            _emit_progress(
-                progress_callback,
-                "Converting DWF -> DXF",
-                "Conversion completed",
-                28,
-                {"output_path": str(conversion.output_path)},
-            )
-
-            if conversion.output_path.resolve() != converted_dxf_path.resolve():
-                shutil.copyfile(conversion.output_path, converted_dxf_path)
-
-        _emit_progress(progress_callback, "Extracting CAD entities", "Parsing DXF", 35, {"dxf": str(converted_dxf_path)})
-
-        parsed = parser.parse(converted_dxf_path)
+        parsed = parser.parse(dwg_path)
         report["warnings"].extend(parsed.warnings)
         if parsed.errors:
+            report["conversion_status"] = "failed"
             report["errors"].extend(parsed.errors)
             _emit_progress(
                 progress_callback,
                 "Extracting CAD entities",
-                "DXF parse failed",
+                "DWG parse failed",
                 100,
                 {"errors": list(parsed.errors)},
             )
             return report
 
+        if hasattr(parser, "write_semantic_json"):
+            parser.write_semantic_json(parsed, semantic_path)
+        report["conversion_status"] = "completed"
         report["entity_counts"]["normalized_entities"] = len(parsed.entities)
         report["layers_detected"] = sorted(parsed.layers.layers.keys())
         _emit_progress(
             progress_callback,
             "Extracting CAD entities",
-            "DXF parse complete",
+            "DWG parse complete",
             50,
             {
                 "normalized_entities": len(parsed.entities),
@@ -363,31 +324,9 @@ def process_dwf(
         )
 
         _emit_progress(progress_callback, "Building model", "Segmenting pages", 70)
-        pages_result = segment_dxf_pages(converted_dxf_path, output_dir=output_dir / "pages")
+        pages_result = segment_dwg_pages(parsed, output_dir=pages_dir)
         report["warnings"].extend(pages_result.warnings)
         report["entity_counts"]["segmented_pages"] = len(pages_result.pages)
-
-        # segment_dxf_pages() re-reads the already-successfully-parsed DXF file
-        # independently; if that read fails, it currently records a *warning*
-        # (not an error) and returns zero pages. Left unchecked, the pipeline
-        # would silently continue with an empty pages/normalized directory and
-        # report success with entity_counts showing 0 - a silent data-loss bug
-        # rather than a visible failure. Surface it as a hard error instead.
-        if not pages_result.pages and any("Failed to read DXF" in w for w in pages_result.warnings):
-            report["conversion_status"] = "failed"
-            report["errors"].append(
-                "Page segmentation produced zero pages because the converted DXF could not be "
-                "re-read; see warnings for details."
-            )
-            _emit_progress(
-                progress_callback,
-                "Building model",
-                "Page segmentation failed",
-                100,
-                {"errors": list(report["errors"])},
-            )
-            return report
-
         _emit_progress(
             progress_callback,
             "Building model",
@@ -489,24 +428,27 @@ def process_dwf(
             graph_output_path=knowledge_graph_path,
         )
         report["warnings"].extend(knowledge_model.get("warnings", []))
-        _emit_progress(progress_callback, "Building model", "Running compliance checks", 94)
-        if regulation_rules_path is not None:
-            if regulation_rules_path.exists():
-                compliance = evaluate_knowledge_model_file_with_rules(
-                    knowledge_model_path=knowledge_model_path,
-                    rules_path=regulation_rules_path,
-                    domain_profile=domain_profile,
-                )
-            else:
-                report["warnings"].append(f"Regulation rules file not found, using defaults: {regulation_rules_path}")
-                compliance = evaluate_knowledge_model_file(knowledge_model_path, domain_profile=domain_profile)
+        if skip_compliance:
+            _emit_progress(progress_callback, "Building model", "Compliance checks skipped (skip_compliance=True)", 96)
         else:
-            compliance = evaluate_knowledge_model_file(knowledge_model_path, domain_profile=domain_profile)
-        write_report(compliance, compliance_report_path)
-        _emit_progress(progress_callback, "Building model", "Compliance report written", 96)
+            _emit_progress(progress_callback, "Building model", "Running compliance checks", 94)
+            if regulation_rules_path is not None:
+                if regulation_rules_path.exists():
+                    compliance = evaluate_knowledge_model_file_with_rules(
+                        knowledge_model_path=knowledge_model_path,
+                        rules_path=regulation_rules_path,
+                        domain_profile=domain_profile,
+                    )
+                else:
+                    report["warnings"].append(f"Regulation rules file not found, using defaults: {regulation_rules_path}")
+                    compliance = evaluate_knowledge_model_file(knowledge_model_path, domain_profile=domain_profile)
+            else:
+                compliance = evaluate_knowledge_model_file(knowledge_model_path, domain_profile=domain_profile)
+            write_report(compliance, compliance_report_path)
+            _emit_progress(progress_callback, "Building model", "Compliance report written", 96)
 
     except Exception as exc:  # noqa: BLE001
-        LOGGER.exception("DWF processing failed for %s", dwf_path)
+        LOGGER.exception("DWG processing failed for %s", dwg_path)
         report["errors"].append(str(exc))
         _emit_progress(progress_callback, "Failed", "Pipeline exception raised", 100, {"error": str(exc)})
     finally:
@@ -518,10 +460,8 @@ def process_dwf(
             runtime_settings={
                 "spatial_index_backend": resolved_spatial_backend,
                 "normalize_workers": resolved_normalize_workers,
-                "preconverted_dxf": str(preconverted_dxf_path) if preconverted_dxf_path else None,
             },
             artifact_paths={
-                "converted_dxf": converted_dxf_path,
                 "dxf_semantic": semantic_path,
                 "page_semantic": page_semantic_path,
                 "entity_registry": entity_registry_path,
@@ -546,12 +486,11 @@ def process_dwf(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Process one DWF file into DXF + semantic + CAD model outputs.")
-    parser.add_argument("dwf", help="Path to input DWF file")
+    parser = argparse.ArgumentParser(description="Process one DWG file into semantic + CAD model outputs.")
+    parser.add_argument("dwg", help="Path to input DWG file")
     parser.add_argument("-o", "--output", default="output", help="Output directory (default: output)")
     parser.add_argument("--regulations", default=None, help="Optional OCR-derived regulations JSON file")
     parser.add_argument("--domain-profile", default="building", help="Domain profile for classification/compliance (e.g., building, industrial)")
-    parser.add_argument("--preconverted-dxf", default=None, help="Optional DXF path to reuse instead of re-running DWF conversion")
     parser.add_argument("--spatial-index-backend", choices=["auto", "grid", "rtree"], default=None, help="Force spatial index backend for reproducible runs")
     parser.add_argument("--normalize-workers", type=int, default=None, help="Force normalization worker count for reproducible runs")
     args = parser.parse_args()
@@ -559,12 +498,11 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     regulations = Path(args.regulations) if args.regulations else None
-    result = process_dwf(
-        Path(args.dwf),
+    result = process_dwg(
+        Path(args.dwg),
         Path(args.output),
         regulation_rules_path=regulations,
         domain_profile=str(args.domain_profile or "building"),
-        preconverted_dxf_path=Path(args.preconverted_dxf) if args.preconverted_dxf else None,
         spatial_index_backend=args.spatial_index_backend,
         normalize_workers=args.normalize_workers,
     )
@@ -575,15 +513,17 @@ def main() -> int:
     print(f"CAD total entities: {result.get('entity_counts', {}).get('cad_total_entities', 0)}")
     print(f"Segmented pages: {result.get('entity_counts', {}).get('segmented_pages', 0)}")
     print(f"Layers detected: {len(result.get('layers_detected', []))}")
-    print(f"Processing time (s): {result.get('processing_time_seconds')}")
+    if result.get("warnings"):
+        print(f"Warnings: {len(result.get('warnings', []))}")
+        for warning in result["warnings"]:
+            print(f"  - {warning}")
     if result.get("errors"):
-        print("Errors:")
-        for err in result["errors"]:
-            print(f"  - {err}")
-    print(f"Report: {result.get('outputs', {}).get('processing_report')}")
+        print(f"Errors: {len(result.get('errors', []))}")
+        for error in result["errors"]:
+            print(f"  - {error}")
 
     return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())

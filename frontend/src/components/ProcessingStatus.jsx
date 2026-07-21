@@ -1,6 +1,5 @@
 const STAGES = [
   "Uploading",
-  "Converting DWF → DXF",
   "Extracting CAD entities",
   "Building model",
   "Complete",

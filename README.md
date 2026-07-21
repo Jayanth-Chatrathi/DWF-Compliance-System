@@ -13,9 +13,8 @@ geometry normalization → relation detection → spatial model → knowledge mo
 
 - `backend_python/` - Core pipeline, CAD processing, determinism tools, tests, and API
 - `frontend/` - React + Vite web UI
-- `dwf_extractor_cpp/` - Native C++ DXF/DWFX extraction (optional)
 - `data/` - Local input/job working area (git-ignored)
-- `docs/` - Documentation and archived implementation notes
+- `wiki/` - Synthesized project knowledge base (start here for project context)
 
 ## Quick Start
 
