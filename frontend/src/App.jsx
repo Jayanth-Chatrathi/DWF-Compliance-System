@@ -10,41 +10,57 @@ import ResetPasswordForm from "./components/ResetPasswordForm";
 import ProcessingStatus from "./components/ProcessingStatus";
 
 const FAQ_DOCS_URL = import.meta.env.VITE_FAQ_DOCS_URL || "http://localhost:8001";
+
 const PAGES = {
   HOME: "home",
   JSON: "json",
   DOCS: "documents",
+  CHAT: "chat",
   PROFILE: "profile",
 };
 
 const GREETINGS = [
-  "Welcome",
-  "Willkommen",
-  "Marhaba",
-  "Bienvenido",
-  "Bonjour",
-  "Benvenuto",
-  "Namaste",
-  "Shalom",
-  "Konnichiwa",
-  "Yo\u014dkoso",
-  "\u3088\u3046\u3053\u305d",
-  "Ni Hao",
-  "\u6b22\u8fce",
-  "Ola",
-  "Sawatdee",
-  "Privet",
-  "Merhaba",
-  "Ahlan",
-  "Karibu",
-  "Dobro dosli",
+  "Welcome","Willkommen","Marhaba","Bienvenido","Bonjour","Benvenuto",
+  "Namaste","Shalom","Konnichiwa","Yōkoso","ようこそ",
+  "Ni Hao","欢迎","Ola","Sawatdee","Privet","Merhaba","Ahlan",
+  "Karibu","Dobro dosli",
 ];
 
 const MENU_ITEMS = [
-  { key: PAGES.HOME, label: "Home", short: "H" },
-  { key: PAGES.JSON, label: "Data Viewer", short: "J" },
-  { key: PAGES.DOCS, label: "Documents", short: "D" },
+  { key: PAGES.HOME,     label: "Dashboard",    short: "H" },
+  { key: PAGES.JSON,     label: "Data Viewer",  short: "J" },
+  { key: PAGES.DOCS,     label: "Documents",    short: "D" },
+  { key: PAGES.CHAT,     label: "Chat",         short: "C" },
 ];
+
+const PAGE_LABELS = {
+  [PAGES.HOME]:    "Dashboard",
+  [PAGES.JSON]:    "Data Viewer",
+  [PAGES.DOCS]:    "Documents",
+  [PAGES.CHAT]:    "Design Chat",
+  [PAGES.PROFILE]: "Profile",
+};
+
+/* ── SVG Icon Components ── */
+function IconHome()     { return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>; }
+function IconDatabase() { return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>; }
+function IconFiles()    { return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>; }
+function IconChat()     { return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>; }
+function IconUser()     { return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>; }
+function IconMoon()     { return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>; }
+function IconSun()      { return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"/><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"/><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"/></svg>; }
+function IconChevronLeft()  { return <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6"/></svg>; }
+function IconChevronRight() { return <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6"/></svg>; }
+function IconMenu() { return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>; }
+function IconX()    { return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>; }
+
+const NAV_ICONS = {
+  [PAGES.HOME]:    <IconHome />,
+  [PAGES.JSON]:    <IconDatabase />,
+  [PAGES.DOCS]:    <IconFiles />,
+  [PAGES.CHAT]:    <IconChat />,
+  [PAGES.PROFILE]: <IconUser />,
+};
 
 function formatEtaDuration(totalSeconds) {
   const safeSeconds = Math.max(0, Math.round(totalSeconds));
@@ -60,15 +76,7 @@ function formatEtaDuration(totalSeconds) {
 function estimateEta(statusData, events) {
   if (statusData?.status !== "processing") return null;
   if (!Array.isArray(events) || !events.length) {
-    return {
-      text: "Calculating...",
-      seconds: null,
-      confidence: {
-        score: 0,
-        label: "Pending",
-        sampleCount: 0,
-      },
-    };
+    return { text: "Calculating...", seconds: null, confidence: { score: 0, label: "Pending", sampleCount: 0 } };
   }
 
   const benchmarkEvents = events.filter((evt) => evt?.message === "Relationship benchmark statistics");
@@ -79,19 +87,12 @@ function estimateEta(statusData, events) {
   const throughputValues = usableBenchmarks.map(
     (evt) => evt.details.candidate_pairs / evt.details.engine_time_seconds,
   );
+
   if (!throughputValues.length) {
-    return {
-      text: "Calculating...",
-      seconds: null,
-      confidence: {
-        score: 0.2,
-        label: "Low",
-        sampleCount: 0,
-      },
-    };
+    return { text: "Calculating...", seconds: null, confidence: { score: 0.2, label: "Low", sampleCount: 0 } };
   }
 
-  const avgThroughput = throughputValues.reduce((sum, value) => sum + value, 0) / throughputValues.length;
+  const avgThroughput = throughputValues.reduce((sum, v) => sum + v, 0) / throughputValues.length;
   const avgPageSeconds = usableBenchmarks.reduce((sum, evt) => sum + evt.details.engine_time_seconds, 0) / usableBenchmarks.length;
   const sampleCount = usableBenchmarks.length;
 
@@ -100,15 +101,9 @@ function estimateEta(statusData, events) {
   const relationCompletedByPage = new Set();
 
   for (const evt of events) {
-    if (evt?.message === "Normalize directory page begin" && evt?.details?.index && evt?.details?.total) {
-      latestPageBegin = evt;
-    }
-    if (evt?.message === "Relationship detection started" && evt?.details?.page_id) {
-      currentRelationStart = evt;
-    }
-    if (evt?.message === "Relationship detection complete" && evt?.details?.page_id) {
-      relationCompletedByPage.add(evt.details.page_id);
-    }
+    if (evt?.message === "Normalize directory page begin" && evt?.details?.index && evt?.details?.total) latestPageBegin = evt;
+    if (evt?.message === "Relationship detection started" && evt?.details?.page_id) currentRelationStart = evt;
+    if (evt?.message === "Relationship detection complete" && evt?.details?.page_id) relationCompletedByPage.add(evt.details.page_id);
   }
 
   if (!latestPageBegin) return null;
@@ -129,97 +124,108 @@ function estimateEta(statusData, events) {
     futurePages += 1;
   }
 
-  const remainingSeconds = remainingCurrentSeconds + (futurePages * avgPageSeconds);
+  const remainingSeconds = remainingCurrentSeconds + futurePages * avgPageSeconds;
   const etaAt = new Date(Date.now() + remainingSeconds * 1000);
   const etaClock = etaAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
   let confidenceScore = 0.35;
-  if (sampleCount >= 4) {
-    confidenceScore = 0.85;
-  } else if (sampleCount >= 2) {
-    confidenceScore = 0.62;
-  }
-  if (remainingCurrentSeconds > 0 && remainingCurrentSeconds < 120) {
-    confidenceScore = Math.max(0.45, confidenceScore - 0.1);
-  }
+  if (sampleCount >= 4)      confidenceScore = 0.85;
+  else if (sampleCount >= 2) confidenceScore = 0.62;
+  if (remainingCurrentSeconds > 0 && remainingCurrentSeconds < 120) confidenceScore = Math.max(0.45, confidenceScore - 0.1);
 
-  let confidenceLabel = "Low";
-  if (confidenceScore >= 0.75) {
-    confidenceLabel = "High";
-  } else if (confidenceScore >= 0.55) {
-    confidenceLabel = "Medium";
-  }
+  const confidenceLabel = confidenceScore >= 0.75 ? "High" : confidenceScore >= 0.55 ? "Medium" : "Low";
 
   return {
     text: `${formatEtaDuration(remainingSeconds)} (ETA ${etaClock})`,
     seconds: remainingSeconds,
-    confidence: {
-      score: confidenceScore,
-      label: confidenceLabel,
-      sampleCount,
-    },
+    confidence: { score: confidenceScore, label: confidenceLabel, sampleCount },
   };
 }
 
 function App() {
-  const [activePage, setActivePage] = useState(PAGES.HOME);
+  const [activePage, setActivePage]         = useState(PAGES.HOME);
   const [showBootLanding, setShowBootLanding] = useState(true);
-  const [docsTab, setDocsTab] = useState("recent");
-  const [theme, setTheme] = useState("light");
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [firstName, setFirstName] = useState("User");
+  const [docsTab, setDocsTab]               = useState("recent");
+  const [theme, setTheme]                   = useState("dark");
+  const [firstName, setFirstName]           = useState("User");
   const [firstNameInput, setFirstNameInput] = useState("User");
-  const [welcomeText, setWelcomeText] = useState(`${GREETINGS[0]} User`);
-  const [selectedFile, setSelectedFile] = useState(null);
-  const [jobId, setJobId] = useState("");
-  const [statusData, setStatusData] = useState({ status: "idle", progress: 0, stage: "Uploading", errors: [] });
-  const [results, setResults] = useState(null);
-  const [events, setEvents] = useState([]);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  const [session, setSession] = useState(null);
-const [isRecovery, setIsRecovery] = useState(false);
-  const [authLoading, setAuthLoading] = useState(true);
+  const [welcomeText, setWelcomeText]       = useState(`${GREETINGS[0]} User`);
+  const [selectedFile, setSelectedFile]     = useState(null);
+  const [jobId, setJobId]                   = useState("");
+  const [statusData, setStatusData]         = useState({ status: "idle", progress: 0, stage: "Uploading", errors: [] });
+  const [results, setResults]               = useState(null);
+  const [events, setEvents]                 = useState([]);
+  const [busy, setBusy]                     = useState(false);
+  const [message, setMessage]               = useState("");
+  const [session, setSession]               = useState(null);
+  const [isRecovery, setIsRecovery]         = useState(false);
+  const [authLoading, setAuthLoading]       = useState(true);
 
-  const pollRef = useRef(null);
-  const lastEventSeqRef = useRef(0);
-  const pollInFlightRef = useRef(false);
+  const [menuOpen, setMenuOpen]             = useState(false);
+  const [ragStatus, setRagStatus]           = useState({ status: "not_started", chunk_count: 0 });
+  const [chatHistory, setChatHistory]       = useState([]);
+  const [chatInput, setChatInput]           = useState("");
+  const [chatLoading, setChatLoading]       = useState(false);
+  const [expandedSources, setExpandedSources] = useState(new Set());
 
-  useEffect(() => {
-    return () => {
-      if (pollRef.current) {
-        clearInterval(pollRef.current);
-      }
-    };
+  const pollRef          = useRef(null);
+  const lastEventSeqRef  = useRef(0);
+  const pollInFlightRef  = useRef(false);
+  const ragPollRef       = useRef(null);
+  const chatBottomRef    = useRef(null);
+
+  useEffect(() => () => {
+    if (pollRef.current)    clearInterval(pollRef.current);
+    if (ragPollRef.current) clearInterval(ragPollRef.current);
   }, []);
 
-useEffect(() => {
-  supabase.auth.getSession().then(({ data: { session } }) => {
-    setSession(session);
-    setAuthLoading(false);
-  });
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      setSession(session);
+      setAuthLoading(false);
+    });
 
-  const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-  setSession(session);
-  if (event === "PASSWORD_RECOVERY") {
-    setIsRecovery(true);
-  }
-});
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      setSession(session);
+      if (event === "PASSWORD_RECOVERY") {
+        setIsRecovery(true);
+      }
+    });
 
-  return () => subscription.unsubscribe();
-}, []);
+    return () => subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    chatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [chatHistory, chatLoading]);
+
+  useEffect(() => { setMenuOpen(false); }, [activePage]);
+
+  useEffect(() => {
+    if (!jobId || activePage !== PAGES.CHAT) {
+      if (ragPollRef.current) { clearInterval(ragPollRef.current); ragPollRef.current = null; }
+      return;
+    }
+    const poll = async () => {
+      try {
+        const data = await api.get(`/rag/status/${jobId}`);
+        setRagStatus(data.data);
+        if (data.data.status === "ready" || data.data.status === "failed") {
+          clearInterval(ragPollRef.current); ragPollRef.current = null;
+        }
+      } catch (_) {}
+    };
+    poll();
+    ragPollRef.current = setInterval(poll, 1500);
+    return () => { if (ragPollRef.current) { clearInterval(ragPollRef.current); ragPollRef.current = null; } };
+  }, [jobId, activePage]);
 
   useEffect(() => {
     const saved = window.localStorage.getItem("dwf_ui_theme");
-    if (saved === "light" || saved === "dark") {
-      setTheme(saved);
-    }
+    if (saved === "light" || saved === "dark") setTheme(saved);
 
     const savedName = (window.localStorage.getItem("dwf_user_first_name") || "").trim();
-    if (savedName) {
-      setFirstName(savedName);
-      setFirstNameInput(savedName);
-    }
+    if (savedName) { setFirstName(savedName); setFirstNameInput(savedName); }
   }, []);
 
   useEffect(() => {
@@ -228,29 +234,21 @@ useEffect(() => {
   }, [theme]);
 
   useEffect(() => {
-    let phraseIndex = 0;
-    let charIndex = 0;
-    let deleting = false;
-    let pauseTicks = 0;
+    let phraseIndex = 0, charIndex = 0, deleting = false, pauseTicks = 0;
     let currentPhrase = `${GREETINGS[phraseIndex]} ${(firstName || "User").trim() || "User"}`;
     setWelcomeText("");
 
     const tick = window.setInterval(() => {
       const name = (firstName || "User").trim() || "User";
       const phrase = `${GREETINGS[phraseIndex]} ${name}`;
-      if (phrase !== currentPhrase) {
-        currentPhrase = phrase;
-      }
+      if (phrase !== currentPhrase) currentPhrase = phrase;
 
       if (!deleting) {
         charIndex = Math.min(charIndex + 1, phrase.length);
         setWelcomeText(phrase.slice(0, charIndex));
         if (charIndex >= phrase.length) {
           pauseTicks += 1;
-          if (pauseTicks >= 20) {
-            deleting = true;
-            pauseTicks = 0;
-          }
+          if (pauseTicks >= 20) { deleting = true; pauseTicks = 0; }
         }
       } else {
         charIndex = Math.max(charIndex - 1, 0);
@@ -263,9 +261,7 @@ useEffect(() => {
       }
     }, 115);
 
-    return () => {
-      window.clearInterval(tick);
-    };
+    return () => window.clearInterval(tick);
   }, [firstName]);
 
   function saveFirstName() {
@@ -309,32 +305,20 @@ useEffect(() => {
 
   const handleUpload = async () => {
     if (!selectedFile) return;
-
-    if (pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
-    }
+    if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
     pollInFlightRef.current = false;
-
-    setBusy(true);
-    setMessage("");
-    setResults(null);
-    setEvents([]);
-    lastEventSeqRef.current = 0;
+    setBusy(true); setMessage(""); setResults(null); setEvents([]); lastEventSeqRef.current = 0;
 
     try {
       const uploaded = await uploadFile(selectedFile);
       setJobId(uploaded.job_id);
       setStatusData({ status: "uploaded", progress: 0, stage: "Uploading", errors: [] });
-
       await startProcessing(uploaded.job_id);
       setStatusData({ status: "processing", progress: 10, stage: "Uploading", errors: [] });
       setMessage("Pipeline started.");
 
       pollRef.current = setInterval(async () => {
-        if (pollInFlightRef.current) {
-          return;
-        }
+        if (pollInFlightRef.current) return;
         pollInFlightRef.current = true;
         try {
           const status = await pollStatus(uploaded.job_id);
@@ -345,162 +329,86 @@ useEffect(() => {
             const latestSeq = eventPayload.events[eventPayload.events.length - 1]?.seq || lastEventSeqRef.current;
             lastEventSeqRef.current = latestSeq;
             setEvents((prev) => {
-              const seen = new Set(prev.map((evt) => Number(evt?.seq || 0)));
+              const seen = new Set(prev.map((e) => Number(e?.seq || 0)));
               const merged = [...prev];
               for (const evt of eventPayload.events) {
                 const seq = Number(evt?.seq || 0);
-                if (seq > 0 && !seen.has(seq)) {
-                  merged.push(evt);
-                  seen.add(seq);
-                }
+                if (seq > 0 && !seen.has(seq)) { merged.push(evt); seen.add(seq); }
               }
               return merged;
             });
           }
 
           if (status.status === "completed") {
-            clearInterval(pollRef.current);
-            pollRef.current = null;
+            clearInterval(pollRef.current); pollRef.current = null;
             const data = await fetchResults(uploaded.job_id);
             setResults(data);
             const finalEvents = await fetchEvents(uploaded.job_id, 0);
             setEvents(finalEvents?.events || []);
-            lastEventSeqRef.current = finalEvents?.events?.length
-              ? finalEvents.events[finalEvents.events.length - 1].seq || 0
-              : 0;
-            setBusy(false);
-            setMessage("Processing complete.");
-            pollInFlightRef.current = false;
-            return;
+            lastEventSeqRef.current = finalEvents?.events?.length ? finalEvents.events[finalEvents.events.length - 1].seq || 0 : 0;
+            setBusy(false); setMessage("Processing complete."); pollInFlightRef.current = false; return;
           }
-
           if (status.status === "failed") {
-            clearInterval(pollRef.current);
-            pollRef.current = null;
+            clearInterval(pollRef.current); pollRef.current = null;
             const finalEvents = await fetchEvents(uploaded.job_id, 0);
             setEvents(finalEvents?.events || []);
-            lastEventSeqRef.current = finalEvents?.events?.length
-              ? finalEvents.events[finalEvents.events.length - 1].seq || 0
-              : 0;
-            setBusy(false);
-            setMessage("Processing failed. Check errors.");
-            pollInFlightRef.current = false;
-            return;
+            lastEventSeqRef.current = finalEvents?.events?.length ? finalEvents.events[finalEvents.events.length - 1].seq || 0 : 0;
+            setBusy(false); setMessage("Processing failed. Check errors."); pollInFlightRef.current = false; return;
           }
         } catch (error) {
-          clearInterval(pollRef.current);
-          pollRef.current = null;
-          setBusy(false);
-          setMessage(error?.response?.data?.detail || "Status polling failed.");
-        } finally {
-          pollInFlightRef.current = false;
-        }
+          clearInterval(pollRef.current); pollRef.current = null;
+          setBusy(false); setMessage(error?.response?.data?.detail || "Status polling failed.");
+        } finally { pollInFlightRef.current = false; }
       }, 1500);
     } catch (error) {
-      setBusy(false);
-      setMessage(error?.response?.data?.detail || "Upload failed.");
+      setBusy(false); setMessage(error?.response?.data?.detail || "Upload failed.");
     }
   };
 
-  const extractedInfo = results?.extracted_info || {};
+  const extractedInfo  = results?.extracted_info || {};
   const generatedFiles = extractedInfo?.generated_files || {};
-  const eta = estimateEta(statusData, events);
+  const eta            = estimateEta(statusData, events);
+
+  /* ── Page Renderers ── */
 
   function renderHomePage() {
     return (
-      <main className="layout layout-home">
+      <div className="layout layout-home">
         <div className="reveal-card" style={{ "--delay": "0ms" }}>
-          <FileUpload
-            selectedFile={selectedFile}
-            onFileSelected={setSelectedFile}
-            onUpload={handleUpload}
-            disabled={busy}
-          />
+          <FileUpload selectedFile={selectedFile} onFileSelected={setSelectedFile} onUpload={handleUpload} disabled={busy} />
         </div>
-
-        <div className="reveal-card" style={{ "--delay": "90ms" }}>
+        <div className="reveal-card" style={{ "--delay": "80ms" }}>
           <ProcessingStatus statusData={statusData} eta={eta} />
         </div>
-
-        <div className="reveal-card" style={{ "--delay": "180ms" }}>
+        <div className="reveal-card" style={{ "--delay": "160ms" }}>
           <EntitySummary results={results} />
         </div>
-
-        <div className="reveal-card" style={{ "--delay": "270ms" }}>
+        <div className="reveal-card" style={{ "--delay": "240ms" }}>
           <LiveEventLog events={events} />
         </div>
-      </main>
-    );
-  }
-
-  function renderLandingPage() {
-    return (
-      <main className="landing-screen reveal-card" style={{ "--delay": "0ms" }}>
-        <section className="landing-full">
-          <p className="landing-kicker">DWF Compliance Analyzer</p>
-          <h2 className="welcome-dynamic" aria-live="polite">{welcomeText}</h2>
-          <p className="landing-subtitle">
-            Your One Step Solution for CAD Compliance.
-          </p>
-          <div className="landing-actions">
-            <button
-              type="button"
-              className="button landing-cta"
-              onClick={() => {
-                setShowBootLanding(false);
-                setActivePage(PAGES.HOME);
-              }}
-            >
-              Start a Scan
-            </button>
-            <button
-              type="button"
-              className="button button-secondary"
-              onClick={() => {
-                setShowBootLanding(false);
-                setActivePage(PAGES.PROFILE);
-              }}
-            >
-              Update Profile
-            </button>
-          </div>
-        </section>
-      </main>
+      </div>
     );
   }
 
   function renderJsonPage() {
     return (
-      <main className="layout layout-single">
+      <div className="layout layout-single">
         <div className="reveal-card" style={{ "--delay": "0ms" }}>
           <JsonViewer results={results} />
         </div>
-      </main>
+      </div>
     );
   }
 
   function renderDocumentsPage() {
     return (
-      <main className="layout layout-single">
+      <div className="layout layout-single">
         <section className="card reveal-card" style={{ "--delay": "0ms" }}>
           <h2>Documents</h2>
-          <div className="doc-tabs" role="tablist" aria-label="Document sections">
-            <button
-              type="button"
-              className={`doc-tab ${docsTab === "recent" ? "doc-tab-active" : ""}`}
-              onClick={() => setDocsTab("recent")}
-            >
-              Recent Processed
-            </button>
-            <button
-              type="button"
-              className={`doc-tab ${docsTab === "faq" ? "doc-tab-active" : ""}`}
-              onClick={() => setDocsTab("faq")}
-            >
-              FAQ Documents
-            </button>
+          <div className="doc-tabs" role="tablist">
+            <button type="button" className={`doc-tab${docsTab === "recent" ? " doc-tab-active" : ""}`} onClick={() => setDocsTab("recent")}>Recent Processed</button>
+            <button type="button" className={`doc-tab${docsTab === "faq" ? " doc-tab-active" : ""}`}    onClick={() => setDocsTab("faq")}>FAQ Documents</button>
           </div>
-
           {docsTab === "recent" ? (
             Object.keys(generatedFiles).length ? (
               <div className="doc-list">
@@ -512,45 +420,37 @@ useEffect(() => {
                 ))}
               </div>
             ) : (
-              <p className="muted">No generated documents yet. Run a file from Home first.</p>
+              <p className="muted" style={{ fontSize: "0.82rem" }}>No generated documents yet. Run a file from Dashboard first.</p>
             )
           ) : (
             <div className="faq-docs-panel">
-              <p className="muted faq-note">
-                FAQ service URL: <a href={FAQ_DOCS_URL} target="_blank" rel="noreferrer">{FAQ_DOCS_URL}</a>
-              </p>
-              <iframe
-                title="FAQ Documents"
-                src={FAQ_DOCS_URL}
-                className="faq-frame"
-              />
+              <p className="faq-note">FAQ service: <a href={FAQ_DOCS_URL} target="_blank" rel="noreferrer">{FAQ_DOCS_URL}</a></p>
+              <iframe title="FAQ Documents" src={FAQ_DOCS_URL} className="faq-frame" />
             </div>
           )}
         </section>
-      </main>
+      </div>
     );
   }
 
   function renderProfilePage() {
     return (
-      <main className="layout layout-single">
+      <div className="layout layout-single">
         <section className="card reveal-card" style={{ "--delay": "0ms" }}>
           <h2>Profile / Account</h2>
-          <p className="muted">
-            Placeholder page for upcoming login and account management flows.
-          </p>
+          <p className="muted" style={{ fontSize: "0.82rem" }}>Manage your account and authentication settings.</p>
           <div className="profile-placeholder">
             <div className="profile-avatar" aria-hidden="true">{(firstName || "User").slice(0, 1).toUpperCase()}</div>
             <div>
-              <strong>Authentication Module</strong>
-              <p className="muted">Signed in as {session?.user?.email}</p>
-              <button type="button" className="button" onClick={() => supabase.auth.signOut()}>
+              <strong style={{ fontSize: "0.88rem" }}>Authentication Module</strong>
+              <p className="muted" style={{ margin: "2px 0 0", fontSize: "0.79rem" }}>Signed in as {session?.user?.email}</p>
+              <button type="button" className="button" onClick={() => supabase.auth.signOut()} style={{ marginTop: "8px" }}>
                 Sign Out
               </button>
             </div>
           </div>
           <div className="profile-name-form">
-            <label htmlFor="first-name-input">First Name</label>
+            <label htmlFor="first-name-input">Display Name</label>
             <div className="profile-name-row">
               <input
                 id="first-name-input"
@@ -558,10 +458,175 @@ useEffect(() => {
                 value={firstNameInput}
                 onChange={(e) => setFirstNameInput(e.target.value)}
                 placeholder="Enter first name"
+                style={{ marginBottom: 0 }}
               />
               <button type="button" className="button" onClick={saveFirstName}>Save</button>
             </div>
-            <p className="muted">Landing welcome text uses this saved name dynamically.</p>
+            <p className="muted" style={{ margin: 0, fontSize: "0.77rem" }}>Landing welcome text uses this saved name.</p>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  function renderChatPage() {
+    if (!jobId) {
+      return (
+        <div className="layout layout-single">
+          <section className="card reveal-card" style={{ "--delay": "0ms" }}>
+            <h2>Design Chat</h2>
+            <p className="muted" style={{ fontSize: "0.82rem" }}>Upload and process a DWF file from Dashboard first, then return here to query the design.</p>
+          </section>
+        </div>
+      );
+    }
+
+    if (ragStatus.status === "not_started" || ragStatus.status === "ingesting") {
+      return (
+        <div className="layout layout-single">
+          <section className="card reveal-card chat-card" style={{ "--delay": "0ms" }}>
+            <div className="chat-header"><h2>Design Chat</h2></div>
+            <div className="chat-waiting">
+              <span className={`chat-status-dot ${ragStatus.status === "ingesting" ? "chat-status-ingesting" : "chat-status-pending"}`} />
+              <p className="muted" style={{ margin: 0, fontSize: "0.83rem" }}>
+                {ragStatus.status === "ingesting"
+                  ? "Indexing design data — this takes a moment..."
+                  : "Waiting for pipeline to complete before indexing."}
+              </p>
+            </div>
+          </section>
+        </div>
+      );
+    }
+
+    if (ragStatus.status === "failed") {
+      return (
+        <div className="layout layout-single">
+          <section className="card reveal-card" style={{ "--delay": "0ms" }}>
+            <h2>Design Chat</h2>
+            <p className="muted" style={{ fontSize: "0.82rem" }}>RAG indexing failed. The pipeline completed successfully but the index could not be built. Check server logs.</p>
+          </section>
+        </div>
+      );
+    }
+
+    async function handleSend() {
+      const text = chatInput.trim();
+      if (!text || chatLoading) return;
+      const userMsg = { role: "user", content: text };
+      const newHistory = [...chatHistory, userMsg];
+      setChatHistory(newHistory); setChatInput(""); setChatLoading(true);
+      try {
+        const { data } = await api.post(`/chat/${jobId}`, {
+          message: text,
+          history: chatHistory.map((m) => ({ role: m.role, content: m.content })),
+        });
+        setChatHistory([...newHistory, { role: "assistant", content: data.answer, sources: data.sources || [] }]);
+      } catch (e) {
+        setChatHistory([...newHistory, { role: "assistant", content: `Error: ${e?.response?.data?.detail || "Could not get a response."}`, sources: [] }]);
+      } finally { setChatLoading(false); }
+    }
+
+    return (
+      <div className="layout layout-single">
+        <section className="card reveal-card chat-card" style={{ "--delay": "0ms" }}>
+          <div className="chat-header">
+            <h2>Design Chat</h2>
+            <span className="chat-badge">{ragStatus.chunk_count} chunks indexed</span>
+          </div>
+
+          <div className="chat-messages">
+            {chatHistory.length === 0 && (
+              <p className="chat-empty">Ask anything about the design — rooms, compliance, dimensions, layers, materials...</p>
+            )}
+            {chatHistory.map((msg, i) => (
+              <div key={i} className={`chat-bubble chat-bubble-${msg.role}`}>
+                <p className="chat-bubble-text">{msg.content}</p>
+                {msg.sources?.length > 0 && (
+                  <div className="chat-sources">
+                    <button
+                      type="button"
+                      className="chat-sources-toggle"
+                      onClick={() => setExpandedSources((prev) => {
+                        const next = new Set(prev);
+                        next.has(i) ? next.delete(i) : next.add(i);
+                        return next;
+                      })}
+                    >
+                      {expandedSources.has(i) ? "Hide" : "Show"} {msg.sources.length} source{msg.sources.length !== 1 ? "s" : ""}
+                    </button>
+                    {expandedSources.has(i) && (
+                      <div className="chat-sources-list">
+                        {msg.sources.map((s, j) => (
+                          <div key={j} className="chat-source-item">
+                            <div className="chat-source-meta-row">
+                              <span className="chat-source-type">{s.chunk_type}</span>
+                              {s.entity_id && <span className="chat-source-meta">{s.entity_id}</span>}
+                              {s.page_id   && <span className="chat-source-meta">{s.page_id}</span>}
+                              {s.rule_id   && <span className="chat-source-meta">{s.rule_id}</span>}
+                            </div>
+                            <p className="chat-source-text">{s.text_snippet}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+            {chatLoading && (
+              <div className="chat-bubble-loading">
+                <span className="typing-dot" />
+                <span className="typing-dot" />
+                <span className="typing-dot" />
+              </div>
+            )}
+            <div ref={chatBottomRef} />
+          </div>
+
+          <div className="chat-input-row">
+            <input
+              className="chat-input"
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
+              placeholder="Ask about the design..."
+              disabled={chatLoading}
+            />
+            <button type="button" className="button" onClick={handleSend} disabled={chatLoading || !chatInput.trim()}>
+              Send
+            </button>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  function renderLandingPage() {
+    return (
+      <main className="landing-screen reveal-card" style={{ "--delay": "0ms" }}>
+        <section className="landing-full">
+          <p className="landing-kicker">
+            <span className="kicker-dot" />
+            Axiom — CAD Compliance Platform
+          </p>
+          <h2 className="welcome-dynamic" aria-live="polite">{welcomeText}</h2>
+          <p className="landing-subtitle">Automated CAD compliance at your fingertips. Upload a DWF, extract entities, query your design.</p>
+          <div className="landing-actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-lg"
+              onClick={() => { setShowBootLanding(false); setActivePage(PAGES.HOME); }}
+            >
+              Start a Scan
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-lg"
+              onClick={() => { setShowBootLanding(false); setActivePage(PAGES.PROFILE); }}
+            >
+              Update Profile
+            </button>
           </div>
         </section>
       </main>
@@ -569,46 +634,52 @@ useEffect(() => {
   }
 
   function renderPage() {
-    if (activePage === PAGES.JSON) return renderJsonPage();
-    if (activePage === PAGES.DOCS) return renderDocumentsPage();
+    if (activePage === PAGES.JSON)    return renderJsonPage();
+    if (activePage === PAGES.DOCS)    return renderDocumentsPage();
+    if (activePage === PAGES.CHAT)    return renderChatPage();
     if (activePage === PAGES.PROFILE) return renderProfilePage();
     return renderHomePage();
   }
+
   if (authLoading) {
-  return <div className="app-shell">Loading...</div>;
-}
+    return <div className="app-shell">Loading...</div>;
+  }
 
-if (!session) {
-  return (
-    <div className="app-shell auth-shell">
-      <div className="ambient-bg" aria-hidden="true">
-        <div className="blob blob-a" />
-        <div className="blob blob-b" />
-        <div className="grid-overlay" />
+  if (!session) {
+    return (
+      <div className="app-shell auth-shell">
+        <div className="ambient-bg" aria-hidden="true">
+          <div className="blob blob-a" />
+          <div className="blob blob-b" />
+          <div className="grid-overlay" />
+        </div>
+        <AuthForm />
       </div>
-      <AuthForm />
-    </div>
-  );
-}
+    );
+  }
 
-if (isRecovery) {
-  return (
-    <div className="app-shell auth-shell">
-      <div className="ambient-bg" aria-hidden="true">
-        <div className="blob blob-a" />
-        <div className="blob blob-b" />
-        <div className="grid-overlay" />
+  if (isRecovery) {
+    return (
+      <div className="app-shell auth-shell">
+        <div className="ambient-bg" aria-hidden="true">
+          <div className="blob blob-a" />
+          <div className="blob blob-b" />
+          <div className="grid-overlay" />
+        </div>
+        <ResetPasswordForm onDone={() => setIsRecovery(false)} />
       </div>
-      <ResetPasswordForm onDone={() => setIsRecovery(false)} />
-    </div>
-  );
-}
+    );
+  }
+
+  /* ── Landing Shell ── */
   if (showBootLanding) {
     return (
       <div className="app-shell landing-shell">
         <div className="ambient-bg" aria-hidden="true">
           <div className="blob blob-a" />
           <div className="blob blob-b" />
+          <div className="blob blob-c" />
+          <div className="blob blob-d" />
           <div className="grid-overlay" />
         </div>
         {renderLandingPage()}
@@ -616,86 +687,152 @@ if (isRecovery) {
     );
   }
 
+  /* ── App Shell ── */
   return (
-    <div className={`app-shell app-shell-split ${sidebarCollapsed ? "sidebar-is-collapsed" : ""}`}>
+    <div className="app-shell">
       <div className="ambient-bg" aria-hidden="true">
         <div className="blob blob-a" />
         <div className="blob blob-b" />
+        <div className="blob blob-c" />
+        <div className="blob blob-d" />
         <div className="grid-overlay" />
       </div>
 
-      <aside className={`sidebar ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
-        <div className="sidebar-header">
-          {!sidebarCollapsed ? <h2 className="sidebar-title">DWF System</h2> : null}
-          <button
-            type="button"
-            className="sidebar-collapse-btn"
-            onClick={() => setSidebarCollapsed((prev) => !prev)}
-            aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-            title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-          >
-            {sidebarCollapsed ? "Expand" : "Collapse"}
-          </button>
+      {/* ── Mobile drawer ── */}
+      {menuOpen && (
+        <div className="mobile-drawer" onClick={() => setMenuOpen(false)}>
+          <div className="mobile-drawer-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="mobile-drawer-header">
+              <div className="topnav-logo-mark" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="1.5" y="1.5" width="12" height="12" rx="1.5"/>
+                  <polyline points="1.5,6.5 7.5,6.5 7.5,1.5"/>
+                  <line x1="7.5" y1="9.5" x2="7.5" y2="13.5"/>
+                </svg>
+              </div>
+              <div className="topnav-logo-text">
+                Axiom
+                <span className="topnav-logo-sub">CAD Compliance</span>
+              </div>
+              <button className="mobile-drawer-close" onClick={() => setMenuOpen(false)} aria-label="Close menu">
+                <IconX />
+              </button>
+            </div>
+
+            <nav className="mobile-drawer-nav">
+              {MENU_ITEMS.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={`mobile-drawer-item${activePage === item.key ? " mobile-drawer-item-active" : ""}`}
+                  onClick={() => setActivePage(item.key)}
+                >
+                  <span className="mobile-drawer-icon">{NAV_ICONS[item.key]}</span>
+                  {item.label}
+                </button>
+              ))}
+            </nav>
+
+            <div className="mobile-drawer-footer">
+              <button
+                type="button"
+                className="mobile-drawer-item"
+                onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
+              >
+                <span className="mobile-drawer-icon">{theme === "dark" ? <IconSun /> : <IconMoon />}</span>
+                {theme === "dark" ? "Light Mode" : "Dark Mode"}
+              </button>
+              <button
+                type="button"
+                className={`mobile-drawer-item${activePage === PAGES.PROFILE ? " mobile-drawer-item-active" : ""}`}
+                onClick={() => setActivePage(PAGES.PROFILE)}
+              >
+                <span className="mobile-drawer-icon"><IconUser /></span>
+                {firstName || "User"}
+              </button>
+            </div>
+          </div>
         </div>
-        {!sidebarCollapsed ? <nav className="sidebar-nav" aria-label="Main menu">
+      )}
+
+      {/* ── Floating top nav ── */}
+      <nav className="topnav" aria-label="Main navigation">
+        <div className="topnav-logo">
+          <div className="topnav-logo-mark" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="1.5" y="1.5" width="12" height="12" rx="1.5"/>
+              <polyline points="1.5,6.5 7.5,6.5 7.5,1.5"/>
+              <line x1="7.5" y1="9.5" x2="7.5" y2="13.5"/>
+            </svg>
+          </div>
+          <div className="topnav-logo-text">
+            Axiom
+            <span className="topnav-logo-sub">CAD Compliance</span>
+          </div>
+        </div>
+
+        <div className="topnav-items">
           {MENU_ITEMS.map((item) => (
             <button
               key={item.key}
               type="button"
-              className={`nav-item ${activePage === item.key ? "nav-item-active" : ""}`}
+              className={`topnav-item${activePage === item.key ? " topnav-item-active" : ""}`}
               onClick={() => setActivePage(item.key)}
-              title={item.label}
             >
-              <span className="nav-item-label">{sidebarCollapsed ? item.short : item.label}</span>
+              <span className="topnav-item-icon">{NAV_ICONS[item.key]}</span>
+              {item.label}
             </button>
           ))}
-        </nav> : null}
-        {!sidebarCollapsed ? <div className="sidebar-footer">
+        </div>
+
+        {statusData?.status && statusData.status !== "idle" && (
+          <div className={`topnav-status chip-${statusData.status}`}>
+            <span className="status-dot" />
+            {statusData.status}
+            {statusData.status === "processing" && ` · ${statusData.progress}%`}
+          </div>
+        )}
+
+        <div className="topnav-actions">
           <button
             type="button"
-            className="sidebar-utility-btn"
+            className="topnav-action-btn"
             onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
+            aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
           >
-            {sidebarCollapsed ? (theme === "dark" ? "Light" : "Dark") : (theme === "dark" ? "Light Mode" : "Dark Mode")}
+            {theme === "dark" ? <IconSun /> : <IconMoon />}
           </button>
           <button
             type="button"
-            className={`profile-nav-btn ${activePage === PAGES.PROFILE ? "profile-nav-btn-active" : ""}`}
+            className={`topnav-profile-btn${activePage === PAGES.PROFILE ? " topnav-item-active" : ""}`}
             onClick={() => setActivePage(PAGES.PROFILE)}
-            aria-label="Open account page"
-            title="Profile / Account"
+            aria-label="Profile"
           >
-            <span className="profile-mini-avatar" aria-hidden="true">{(firstName || "User").slice(0, 1).toUpperCase()}</span>
-            {!sidebarCollapsed ? <span>Account</span> : null}
+            <span className="topnav-avatar" aria-hidden="true">{(firstName || "User").slice(0, 1).toUpperCase()}</span>
+            <span className="topnav-profile-name">{firstName || "User"}</span>
           </button>
-        </div> : null}
-      </aside>
+          <button
+            type="button"
+            className="topnav-hamburger"
+            onClick={() => setMenuOpen(true)}
+            aria-label="Open menu"
+          >
+            <IconMenu />
+          </button>
+        </div>
+      </nav>
 
-      <div className="content-area">
-        <header className="hero">
-          <div>
-            <h1>DWF Compliance Analyzer</h1>
-            <p>Upload DWF files, run extraction, and inspect structured CAD JSON outputs.</p>
-          </div>
-          <div className="hero-metrics">
-            <div className="hero-chip">
-              <span>Job ID</span>
-              <strong>{jobId || "-"}</strong>
-            </div>
-            <div className="hero-chip">
-              <span>Status</span>
-              <strong>{statusData?.status || "idle"}</strong>
-            </div>
-          </div>
-        </header>
+      {/* ── Page content ── */}
+      <main className="page-content">
+        <div key={activePage} className="page-transition-root">
+          {renderPage()}
+        </div>
+      </main>
 
-        {renderPage()}
-
-        <footer className="footer">
-          <span>Job ID: {jobId || "-"}</span>
-          <span>{message}</span>
-        </footer>
-      </div>
+      <footer className="footer">
+        <span>{jobId ? `job: ${jobId}` : "no active job"}</span>
+        <span>{message}</span>
+      </footer>
     </div>
   );
 }

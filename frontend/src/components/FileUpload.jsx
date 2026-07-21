@@ -1,53 +1,85 @@
 import { useRef, useState } from "react";
 
+function UploadCloudIcon() {
+  return (
+    <svg className="upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <polyline points="16 16 12 12 8 16" />
+      <line x1="12" y1="12" x2="12" y2="21" />
+      <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3" />
+    </svg>
+  );
+}
+
+function FileIcon() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+      <polyline points="14 2 14 8 20 8" />
+    </svg>
+  );
+}
+
+function SpinnerIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" style={{ animation: "spin 0.9s linear infinite", flexShrink: 0 }}>
+      <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+    </svg>
+  );
+}
+
 function FileUpload({ selectedFile, onFileSelected, onUpload, disabled }) {
   const inputRef = useRef(null);
   const [isDragActive, setIsDragActive] = useState(false);
 
-  const chooseFile = () => {
-    if (!disabled) {
-      inputRef.current?.click();
-    }
-  };
+  const chooseFile = () => { if (!disabled) inputRef.current?.click(); };
 
-  const onDrop = (event) => {
-    event.preventDefault();
-    event.stopPropagation();
+  const onDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
     setIsDragActive(false);
     if (disabled) return;
-    const file = event.dataTransfer.files?.[0];
-    if (file) {
-      onFileSelected(file);
-    }
+    const file = e.dataTransfer.files?.[0];
+    if (file) onFileSelected(file);
   };
 
-  const onDragOver = (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    if (!disabled) {
-      setIsDragActive(true);
-    }
+  const onDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!disabled) setIsDragActive(true);
   };
 
-  const onDragLeave = (event) => {
-    event.preventDefault();
-    event.stopPropagation();
+  const onDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
     setIsDragActive(false);
   };
 
   return (
-    <section className="card">
+    <section className="card upload-card">
       <h2>Upload DWF</h2>
+
       <div
-        className={`dropzone ${isDragActive ? "dropzone-active" : ""} ${disabled ? "dropzone-disabled" : ""}`}
+        className={`dropzone${isDragActive ? " dropzone-active" : ""}${disabled ? " dropzone-disabled" : ""}`}
         onDrop={onDrop}
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
+        onClick={chooseFile}
+        role="button"
+        tabIndex={disabled ? -1 : 0}
+        onKeyDown={(e) => e.key === "Enter" && chooseFile()}
+        aria-label="Drop DWF file here or click to browse"
       >
-        <p>Drag and drop your DWF file here</p>
-        <small className="dropzone-subtitle">Engineering drawing workflow: DWF -&gt; DXF -&gt; semantic JSON</small>
-        <button type="button" className="button button-secondary" onClick={chooseFile} disabled={disabled}>
-          Browse
+        <UploadCloudIcon />
+        <p className="dropzone-title">{isDragActive ? "Drop to upload" : "Drop your DWF file here"}</p>
+        <small className="dropzone-subtitle">DWF → DXF → Semantic JSON · Supports .dwf files</small>
+        <button
+          type="button"
+          className="button button-secondary"
+          style={{ fontSize: "0.77rem", padding: "5px 14px" }}
+          onClick={(e) => { e.stopPropagation(); chooseFile(); }}
+          disabled={disabled}
+        >
+          Browse Files
         </button>
         <input
           ref={inputRef}
@@ -58,10 +90,21 @@ function FileUpload({ selectedFile, onFileSelected, onUpload, disabled }) {
           disabled={disabled}
         />
       </div>
-      <p className="filename">Selected file: {selectedFile ? selectedFile.name : "None"}</p>
-      <button type="button" className="button" onClick={onUpload} disabled={!selectedFile || disabled}>
-        {disabled ? "Processing..." : "Upload"}
-      </button>
+
+      <div className="upload-footer">
+        <span className="file-chip">
+          {selectedFile ? <><FileIcon />{selectedFile.name}</> : <span style={{ color: "var(--muted-2)", fontStyle: "italic" }}>No file selected</span>}
+        </span>
+        <button
+          type="button"
+          className="button"
+          onClick={onUpload}
+          disabled={!selectedFile || disabled}
+          style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
+        >
+          {disabled ? <><SpinnerIcon />Processing…</> : "Launch Pipeline"}
+        </button>
+      </div>
     </section>
   );
 }
