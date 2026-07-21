@@ -379,7 +379,8 @@ body {
 .landing-subtitle {
   margin: 0;
   max-width: 480px;
-  color: var(--muted);
+  color: var(--text);
+  opacity: 0.72;
   font-size: clamp(0.95rem, 1.6vw, 1.1rem);
   font-weight: 400;
   animation: revealUp 700ms 350ms var(--easing) both;
