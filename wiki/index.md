@@ -7,12 +7,22 @@ sources: []
 
 Synthesized project knowledge base for DWF-Compliance-System. Start here each session.
 
-**Verified against code on 2026-07-21**: architecture.md, pipeline.md, project-status.md, and
-known-issues-history.md were checked against the actual current source (not just docs/archived/).
-Key corrections: `regulations/` is an example config, not a code package; a full RAG/query subsystem
-(`backend_python/rag/`, `backend_python/query/`, `/chat` `/query` `/rag/status` endpoints) exists and was
-previously undocumented; `fallback/w2d/` is confirmed dead; test suite is now 160 passed/2 failed
-(not 113/0); frontend was redesigned. See each page's top note for detail.
+**Third-generation pipeline as of 2026-07-21 (git commit `f56a4b4`): DWG-first via Aspose.CAD for
+Python, no CloudConvert/DXF conversion step.** Input is `.dwg` only now (not DWF/DWFx). Root docs
+(`README.md`, `SETUP.md`, `CONTRIBUTING.md`) were **not** updated for this rewrite and still describe
+the old CloudConvert/DXF architecture — do not treat them as current; `wiki/architecture.md` and
+`wiki/pipeline.md` are the accurate source. `backend_python/conversion/` (CloudConvert client) and
+`backend_python/pipeline/processor.py` were deleted as dead code in the same commit, along with their
+tests — the suite is now **160 passed / 0 failed** (the 2 CloudConvert-mock failures went away with the
+tests, not a fix). See [[architecture]] and [[pipeline]] for the full DWG-first picture, and
+[[project-status]] for verification detail.
+
+**Earlier verification pass, still accurate for what it covered (2026-07-21, before the DWG rewrite)**:
+architecture.md, pipeline.md, project-status.md, and known-issues-history.md were checked against the
+actual current source (not just docs/archived/). Key corrections: `regulations/` is an example config,
+not a code package; a full RAG/query subsystem (`backend_python/rag/`, `backend_python/query/`, `/chat`
+`/query` `/rag/status` endpoints) exists and was previously undocumented; `fallback/w2d/` is confirmed
+dead (and has since been deleted); frontend was redesigned. See each page's top note for detail.
 
 - [[architecture]] — What the system does end to end (DWF/DWFx → DXF → CAD model → compliance report),
   major components (`api/`, `backend_python/*` subpackages, `frontend/`), and the repo layout.

@@ -20,7 +20,7 @@ from weaviate.classes.query import Filter
 
 from .chunker import Chunk
 
-_COLLECTION_NAME = "DwfChunks"
+COLLECTION_NAME = "DwfChunks"
 
 
 def get_client() -> weaviate.WeaviateClient:
@@ -43,17 +43,23 @@ class WeaviateStore:
 
     def __init__(self, job_id: str) -> None:
         self.job_id = job_id
-        self._name = _COLLECTION_NAME
+        self._name = COLLECTION_NAME
 
     def create_collection(self, client: weaviate.WeaviateClient) -> None:
-        """Ensure the shared collection exists, then clear this job's prior chunks
-        (for idempotent re-ingestion) without touching any other job's data."""
+        """Create the shared collection if it doesn't already exist."""
+        if client.collections.exists(self._name):
+            return
+        client.collections.create(
+            name=self._name,
+            vectorizer_config=Configure.Vectorizer.none(),
+            properties=self._PROPERTIES,
+        )
+
+    def delete_job_chunks(self, client: weaviate.WeaviateClient) -> None:
+        """Remove any previously-ingested chunks for this job (idempotent re-ingestion),
+        without touching any other job's data in the shared collection."""
         if not client.collections.exists(self._name):
-            client.collections.create(
-                name=self._name,
-                vectorizer_config=Configure.Vectorizer.none(),
-                properties=self._PROPERTIES,
-            )
+            return
         client.collections.get(self._name).data.delete_many(
             where=Filter.by_property("job_id").equal(self.job_id)
         )
@@ -82,10 +88,3 @@ class WeaviateStore:
             filters=Filter.by_property("job_id").equal(self.job_id),
         )
         return agg.total_count or 0
-
-    def delete_collection(self, client: weaviate.WeaviateClient) -> None:
-        """Delete this job's chunks only - the shared collection itself is never dropped."""
-        if client.collections.exists(self._name):
-            client.collections.get(self._name).data.delete_many(
-                where=Filter.by_property("job_id").equal(self.job_id)
-            )

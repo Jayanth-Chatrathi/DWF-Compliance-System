@@ -7,7 +7,7 @@ from typing import Any, Dict, List
 from weaviate.classes.query import Filter, MetadataQuery
 
 from .embedder import OpenAIEmbedder
-from .store import _COLLECTION_NAME, get_client
+from .store import COLLECTION_NAME, get_client
 
 
 class HybridRetriever:
@@ -21,12 +21,12 @@ class HybridRetriever:
         query_vector = self._embedder.embed_query(question)
 
         with get_client() as client:
-            if not client.collections.exists(_COLLECTION_NAME):
+            if not client.collections.exists(COLLECTION_NAME):
                 return []
 
             # job_id filter is required here: the collection is shared across every job
             # (see rag/store.py), so without it results would mix in other jobs' chunks.
-            results = client.collections.get(_COLLECTION_NAME).query.hybrid(
+            results = client.collections.get(COLLECTION_NAME).query.hybrid(
                 query=question,
                 vector=query_vector,
                 alpha=self.alpha,
