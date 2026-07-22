@@ -56,7 +56,7 @@ function FileUpload({ selectedFile, onFileSelected, onUpload, disabled }) {
 
   return (
     <section className="card upload-card">
-      <h2>Upload DWF</h2>
+      <h2>Upload DWG</h2>
 
       <div
         className={`dropzone${isDragActive ? " dropzone-active" : ""}${disabled ? " dropzone-disabled" : ""}`}
@@ -67,11 +67,11 @@ function FileUpload({ selectedFile, onFileSelected, onUpload, disabled }) {
         role="button"
         tabIndex={disabled ? -1 : 0}
         onKeyDown={(e) => e.key === "Enter" && chooseFile()}
-        aria-label="Drop DWF file here or click to browse"
+        aria-label="Drop DWG file here or click to browse"
       >
         <UploadCloudIcon />
-        <p className="dropzone-title">{isDragActive ? "Drop to upload" : "Drop your DWF file here"}</p>
-        <small className="dropzone-subtitle">DWF → DXF → Semantic JSON · Supports .dwf files</small>
+        <p className="dropzone-title">{isDragActive ? "Drop to upload" : "Drop your DWG file here"}</p>
+        <small className="dropzone-subtitle">DWG → Semantic JSON · Supports .dwg files</small>
         <button
           type="button"
           className="button button-secondary"
@@ -84,7 +84,7 @@ function FileUpload({ selectedFile, onFileSelected, onUpload, disabled }) {
         <input
           ref={inputRef}
           type="file"
-          accept=".dwf"
+          accept=".dwg"
           className="hidden-input"
           onChange={(e) => onFileSelected(e.target.files?.[0] || null)}
           disabled={disabled}

@@ -6,8 +6,27 @@ import math
 from typing import Any, Dict, List, Sequence, Tuple
 
 
-def build_wall_graph(entities: Sequence[Dict[str, Any]], snap_tolerance: float = 1.0) -> Dict[str, Any]:
+def build_wall_graph(
+    entities: Sequence[Dict[str, Any]],
+    snap_tolerance: float = 1.0,
+    allow_geometry_fallback: bool = True,
+) -> Dict[str, Any]:
     wall_segments = _extract_wall_segments(entities)
+    classification_method = "layer" if wall_segments else "none"
+
+    # No layer/semantic signal identified ANY wall. Rather than silently reporting an
+    # empty building (indistinguishable from "this drawing has no walls"), fall back to
+    # treating every LINE/POLYLINE entity that isn't already claimed by another category
+    # (door/window/furniture/symbol/text/dimension/hatch) as a low-confidence wall
+    # candidate. This trades precision for recall specifically for drawings that don't
+    # use AIA-style layer naming - see wiki/known-issues-history.md for why silently
+    # returning nothing here is the worse failure mode.
+    used_fallback = False
+    if not wall_segments and allow_geometry_fallback:
+        wall_segments = _extract_wall_segments_by_geometry_fallback(entities)
+        if wall_segments:
+            classification_method = "geometry_fallback"
+            used_fallback = True
 
     nodes: List[Dict[str, Any]] = []
     node_points: List[Tuple[float, float]] = []
@@ -45,15 +64,51 @@ def build_wall_graph(entities: Sequence[Dict[str, Any]], snap_tolerance: float =
         "adjacency": {k: sorted(v) for k, v in adjacency.items()},
         "components": components,
         "wall_segments": wall_segments,
+        "classification_method": classification_method,
+        "used_geometry_fallback": used_fallback,
     }
 
 
 def _extract_wall_segments(entities: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return _segments_from_entities(
+        (e for e in entities if _is_wall(e)),
+        confidence=0.75,
+        classification_method="layer",
+    )
+
+
+def _extract_wall_segments_by_geometry_fallback(entities: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Last-resort wall detection for drawings with no wall-identifying layer name or
+    semantic_type. Any LINE/POLYLINE not already claimed by another category (door,
+    window, furniture, symbol, text, dimension, hatch) is treated as a wall candidate.
+    Deliberately over-inclusive (favors recall over precision) and always tagged with a
+    lower confidence + explicit "geometry_fallback" provenance so downstream consumers
+    (and a human reviewer) can tell this apart from a real layer-name match."""
+    from .rooms import _entity_category  # local import: avoid a module-level cycle
+
+    candidates = []
+    for entity in entities:
+        primitive_type = str(entity.get("primitive_type") or entity.get("type") or "").upper()
+        if primitive_type not in {"LINE", "POLYLINE", "LWPOLYLINE"}:
+            continue
+        if _entity_category(entity) != "other":
+            continue
+        candidates.append(entity)
+
+    return _segments_from_entities(
+        candidates,
+        confidence=0.35,
+        classification_method="geometry_fallback",
+    )
+
+
+def _segments_from_entities(
+    entities: Sequence[Dict[str, Any]],
+    confidence: float,
+    classification_method: str,
+) -> List[Dict[str, Any]]:
     segments: List[Dict[str, Any]] = []
     for entity in entities:
-        if not _is_wall(entity):
-            continue
-
         geometry = entity.get("geometry") or {}
         primitive_type = str(entity.get("primitive_type") or entity.get("type") or "").upper()
         points: List[List[float]] = []
@@ -80,6 +135,8 @@ def _extract_wall_segments(entities: Sequence[Dict[str, Any]]) -> List[Dict[str,
                     "page_id": entity.get("page_id") or entity.get("source", {}).get("source_page"),
                     "start": start,
                     "end": end,
+                    "confidence": confidence,
+                    "classification_method": classification_method,
                 }
             )
     return segments

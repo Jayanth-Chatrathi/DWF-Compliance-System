@@ -394,7 +394,7 @@ function App() {
     return (
       <div className="layout layout-single">
         <div className="reveal-card" style={{ "--delay": "0ms" }}>
-          <JsonViewer results={results} />
+          <JsonViewer results={results} jobId={jobId} />
         </div>
       </div>
     );
@@ -475,7 +475,7 @@ function App() {
         <div className="layout layout-single">
           <section className="card reveal-card" style={{ "--delay": "0ms" }}>
             <h2>Design Chat</h2>
-            <p className="muted" style={{ fontSize: "0.82rem" }}>Upload and process a DWF file from Dashboard first, then return here to query the design.</p>
+            <p className="muted" style={{ fontSize: "0.82rem" }}>Upload and process a DWG file from Dashboard first, then return here to query the design.</p>
           </section>
         </div>
       );
@@ -611,7 +611,7 @@ function App() {
             Axiom — CAD Compliance Platform
           </p>
           <h2 className="welcome-dynamic" aria-live="polite">{welcomeText}</h2>
-          <p className="landing-subtitle">Automated CAD compliance at your fingertips. Upload a DWF, extract entities, query your design.</p>
+          <p className="landing-subtitle">Automated CAD compliance at your fingertips. Upload a DWG, extract entities, query your design.</p>
           <div className="landing-actions">
             <button
               type="button"

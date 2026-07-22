@@ -6,20 +6,21 @@ import sys
 import threading
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from json import JSONDecodeError
 from json import JSONDecoder
 from pathlib import Path
 from typing import Any, Dict
 
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 CORE_BACKEND_DIR = ROOT_DIR / "backend_python"
 if str(CORE_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(CORE_BACKEND_DIR))
 
-from process_dwf import process_dwf as run_full_pipeline
+from process_dwf import process_dwg as run_full_pipeline
 from query.engine import CADQueryEngine
 
 from fastapi import Depends
@@ -200,7 +201,7 @@ def _append_event(
         events.append(
             {
                 "seq": seq,
-                "timestamp": datetime.now(UTC).isoformat(),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
                 "level": level,
                 "message": message,
                 "status": status,
@@ -228,6 +229,13 @@ def _read_events(job_id: str, since: int = 0, limit: int = 200) -> Dict[str, Any
     return {"job_id": job_id, "events": filtered}
 
 
+# Artifacts too large to safely embed inline in an API response or duplicate
+# into extracted_info.json — they can reach hundreds of MB to multiple GB on
+# real-world drawings with many block instances. Fetch these individually via
+# /results/{job_id}/raw/{artifact} instead.
+_LARGE_ARTIFACTS = {"dxf_semantic", "entity_registry", "cad_model", "relation_graph"}
+
+
 def _collect_extracted_info(job_id: str, job_dir: Path) -> Dict[str, Any]:
     file_map = {
         "dxf_semantic": job_dir / "dxf_semantic.json",
@@ -251,11 +259,18 @@ def _collect_extracted_info(job_id: str, job_dir: Path) -> Dict[str, Any]:
     }
 
     for key, path in file_map.items():
-        extracted["generated_files"][key] = str(path)
-        if path.exists():
-            extracted["data"][key] = _read_json(path)
-        else:
+        if not path.exists():
             extracted["missing_files"].append(path.name)
+            continue
+        extracted["generated_files"][key] = {
+            "path": str(path),
+            "size_bytes": path.stat().st_size,
+        }
+        # Large artifacts are duplicated on disk already (job_dir/{key}.json) -
+        # bundling them again here previously produced multi-GB extracted_info
+        # files that could OOM the pipeline process on large drawings.
+        if key not in _LARGE_ARTIFACTS:
+            extracted["data"][key] = _read_json(path)
 
     output_path = job_dir / "extracted_info.json"
     _write_json(output_path, extracted)
@@ -305,7 +320,7 @@ def _ensure_terminal_status(job_id: str, current: Dict[str, Any]) -> Dict[str, A
 
 def _run_pipeline(job_id: str) -> None:
     job_dir = _job_dir(job_id)
-    input_path = job_dir / "input.dwf"
+    input_path = job_dir / "input.dwg"
 
     try:
         _append_event(job_id, level="info", message="Starting full extraction pipeline", stage="Pipeline")
@@ -326,10 +341,15 @@ def _run_pipeline(job_id: str) -> None:
             )
 
         report = run_full_pipeline(
-            dwf_path=input_path,
+            dwg_path=input_path,
             output_dir=job_dir,
             domain_profile=DEFAULT_DOMAIN_PROFILE,
             progress_callback=_progress,
+            # Compliance evaluation is temporarily disabled here - an agentic AI step will
+            # replace it. Extraction/data-viewer artifacts (dxf_semantic, cad_model, spatial/
+            # knowledge models, etc.) are unaffected; compliance_report.json is simply not
+            # generated for now.
+            skip_compliance=True,
         )
 
         errors = report.get("errors", [])
@@ -373,13 +393,13 @@ def _run_pipeline(job_id: str) -> None:
 @router.post("/upload", response_model=UploadResponse)
 async def upload(file: UploadFile = File(...), user: dict = Depends(get_current_user)) -> UploadResponse:
     filename = file.filename or ""
-    if not filename.lower().endswith(".dwf"):
-        raise HTTPException(status_code=400, detail="Only .dwf files are supported")
+    if not filename.lower().endswith(".dwg"):
+        raise HTTPException(status_code=400, detail="Only .dwg files are supported")
 
     job_id = uuid.uuid4().hex[:8]
     job_dir = _job_dir(job_id)
     job_dir.mkdir(parents=True, exist_ok=True)
-    input_path = job_dir / "input.dwf"
+    input_path = job_dir / "input.dwg"
 
     with input_path.open("wb") as out:
         while True:
@@ -396,7 +416,7 @@ async def upload(file: UploadFile = File(...), user: dict = Depends(get_current_
 @router.post("/process/{job_id}", response_model=ProcessResponse)
 def process(job_id: str, background_tasks: BackgroundTasks, user: dict = Depends(get_current_user)) -> ProcessResponse:
     job_dir = _job_dir(job_id)
-    if not job_dir.exists() or not (job_dir / "input.dwf").exists():
+    if not job_dir.exists() or not (job_dir / "input.dwg").exists():
         raise HTTPException(status_code=404, detail="Job not found")
 
     current = _read_json(_status_path(job_id)) if _status_path(job_id).exists() else {}
@@ -445,7 +465,7 @@ def results(job_id: str, user: dict = Depends(get_current_user)) -> ResultsRespo
         raise HTTPException(status_code=500, detail=f"Missing output files: {', '.join(missing)}")
 
     extracted_info = _read_json(extracted_info_path) if extracted_info_path.exists() else _collect_extracted_info(job_id, job_dir)
-    
+
     # Load manifest if available (for determinism tracking)
     run_manifest = None
     if manifest_path.exists():
@@ -454,14 +474,66 @@ def results(job_id: str, user: dict = Depends(get_current_user)) -> ResultsRespo
         except JSONDecodeError:
             pass
 
+    # dxf_semantic.json / cad_model.json can reach hundreds of MB to multiple GB
+    # on real drawings (block-heavy floor plans with recursive INSERT expansion).
+    # Embedding them in full here previously made the frontend's /results fetch
+    # hang or crash the tab, which is why the Extraction Summary card never
+    # rendered. Return lightweight summaries built from processing_report's
+    # entity_counts instead; full artifact content is available on demand via
+    # /results/{job_id}/raw/{artifact}.
+    report = _read_json(report_path)
+    entity_counts = report.get("entity_counts", {})
+    dxf_semantic_summary = {
+        "entity_count": entity_counts.get("normalized_entities", 0),
+        "layer_count": len(report.get("layers_detected", [])),
+    }
+    cad_model_summary = {
+        "total_entities": entity_counts.get("cad_total_entities", 0),
+        "global_type_counts": entity_counts.get("global_type_counts", {}),
+    }
+
     return ResultsResponse(
         job_id=job_id,
-        dxf_semantic=_read_json(semantic_path),
-        cad_model=_read_json(cad_model_path),
-        processing_report=_read_json(report_path),
+        dxf_semantic=dxf_semantic_summary,
+        cad_model=cad_model_summary,
+        processing_report=report,
         extracted_info=extracted_info,
         run_manifest=run_manifest,
     )
+
+
+_RAW_ARTIFACTS = {
+    "dxf_semantic": "dxf_semantic.json",
+    "cad_model": "cad_model.json",
+    "entity_registry": "entity_registry.json",
+    "relation_graph": "relation_graph.json",
+    "processing_report": "processing_report.json",
+    "extracted_info": "extracted_info.json",
+    "run_manifest": "run_manifest.json",
+    "compliance_report": "compliance_report.json",
+    "building_spatial_model": "building_spatial_model.json",
+    "building_knowledge_model": "building_knowledge_model.json",
+    "knowledge_graph": "knowledge_graph.json",
+}
+
+
+@router.get("/results/{job_id}/raw/{artifact}")
+def results_raw(job_id: str, artifact: str, user: dict = Depends(get_current_user)) -> FileResponse:
+    """Serve a single job artifact's full JSON content, streamed from disk.
+
+    Kept separate from GET /results so the frontend only pays the cost of
+    loading a potentially huge file (cad_model.json can be 1GB+) when the
+    user explicitly opens the Data Viewer, not on every completed-job poll.
+    """
+    if artifact not in _RAW_ARTIFACTS:
+        raise HTTPException(status_code=404, detail=f"Unknown artifact: {artifact}")
+
+    job_dir = _job_dir(job_id)
+    path = job_dir / _RAW_ARTIFACTS[artifact]
+    if not job_dir.exists() or not path.exists():
+        raise HTTPException(status_code=404, detail="Artifact not found")
+
+    return FileResponse(path, media_type="application/json")
 
 
 @router.get("/events/{job_id}", response_model=EventLogResponse)

@@ -25,6 +25,7 @@ def build_spatial_model(
     rooms, room_polygons = detect_rooms(wall_graph)
     openings = detect_openings(entities, wall_graph.get("wall_segments", []))
     containment = detect_spatial_containment(rooms, room_polygons, entities)
+    warnings = _classification_warnings(entities, wall_graph, rooms)
 
     model = {
         "source": str(page_semantic_path),
@@ -43,7 +44,9 @@ def build_spatial_model(
             "wall_network_count": len(wall_graph.get("components", [])),
             "room_count": len(rooms),
             "opening_count": len(openings),
+            "wall_classification_method": wall_graph.get("classification_method", "none"),
         },
+        "warnings": warnings,
     }
 
     debug = {
@@ -61,6 +64,42 @@ def build_spatial_model(
     output_path.write_text(json.dumps(model, indent=2), encoding="utf-8")
     debug_output_path.write_text(json.dumps(debug, indent=2), encoding="utf-8")
     return model
+
+
+def _classification_warnings(
+    entities: List[Dict[str, Any]],
+    wall_graph: Dict[str, Any],
+    rooms: List[Dict[str, Any]],
+) -> List[str]:
+    """Make classification failures visible instead of letting them silently produce an
+    empty spatial model that reads as "this drawing legitimately has no walls/rooms"."""
+    warnings: List[str] = []
+    geometry_entity_count = sum(
+        1
+        for e in entities
+        if str(e.get("primitive_type") or e.get("type") or "").upper() in {"LINE", "POLYLINE", "LWPOLYLINE"}
+    )
+
+    if geometry_entity_count and not wall_graph.get("wall_segments"):
+        warnings.append(
+            f"{geometry_entity_count} LINE/POLYLINE entities present but zero were classified as "
+            "walls (no matching layer name, semantic_type, or geometry fallback candidate); "
+            "compliance results derived from rooms/walls will be incomplete."
+        )
+    elif wall_graph.get("used_geometry_fallback"):
+        warnings.append(
+            f"No wall-identifying layer name or semantic_type found; {len(wall_graph.get('wall_segments', []))} "
+            "wall segments were inferred from geometry alone (classification_method=geometry_fallback, "
+            "lower confidence) because the source drawing doesn't use recognized architectural layer naming."
+        )
+
+    if wall_graph.get("wall_segments") and not rooms:
+        warnings.append(
+            "Wall segments were found but no closed room polygon could be formed from them "
+            "(walls don't form a closed loop) - room/corridor-based compliance rules will report NOT_APPLICABLE."
+        )
+
+    return warnings
 
 
 def _flatten_entities(
