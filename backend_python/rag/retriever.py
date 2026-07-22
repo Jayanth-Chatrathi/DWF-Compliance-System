@@ -24,6 +24,8 @@ class HybridRetriever:
             if not client.collections.exists(COLLECTION_NAME):
                 return []
 
+            # job_id filter is required here: the collection is shared across every job
+            # (see rag/store.py), so without it results would mix in other jobs' chunks.
             results = client.collections.get(COLLECTION_NAME).query.hybrid(
                 query=question,
                 vector=query_vector,

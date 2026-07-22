@@ -1,9 +1,6 @@
 function EntitySummary({ results }) {
-  const semantic = results?.dxf_semantic || {};
-  const cad      = results?.cad_model || {};
-
-  const totalEntities = semantic.entity_count || cad.total_entities || 0;
-  const types         = cad.global_type_counts || {};
+  const totalEntities = results?.entity_count || results?.total_entities || 0;
+  const types         = results?.global_type_counts || {};
   const maxCount      = Math.max(...Object.values(types), 1);
 
   return (

@@ -36,6 +36,18 @@ class Bounds:
         p = max(0.0, float(padding))
         return Bounds(self.min_x - p, self.min_y - p, self.max_x + p, self.max_y + p)
 
+    def distance_to(self, other: "Bounds") -> float:
+        """Minimum Euclidean distance between the two axis-aligned boxes (0.0 if they overlap).
+
+        This is a valid lower bound on the true distance between any shapes enclosed by
+        these boxes (a point in each shape can never be closer than the boxes themselves),
+        so it is safe to use as a cheap early-reject before exact geometry math - it can
+        only prove "definitely too far", never the reverse.
+        """
+        dx = max(self.min_x - other.max_x, other.min_x - self.max_x, 0.0)
+        dy = max(self.min_y - other.max_y, other.min_y - self.max_y, 0.0)
+        return (dx * dx + dy * dy) ** 0.5
+
 
 def bounds_from_entity(entity: Dict[str, Any]) -> Bounds | None:
     geo = entity.get("geometry") or {}

@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from progress import Heartbeat
+from spatial.bounds import Bounds
+from spatial.index import SpatialIndex
+
+ProgressCallback = Callable[[Dict[str, Any]], None]
 
 
 def build_wall_graph(
     entities: Sequence[Dict[str, Any]],
     snap_tolerance: float = 1.0,
     allow_geometry_fallback: bool = True,
+    progress_callback: Optional[ProgressCallback] = None,
 ) -> Dict[str, Any]:
     wall_segments = _extract_wall_segments(entities)
     classification_method = "layer" if wall_segments else "none"
@@ -29,14 +36,15 @@ def build_wall_graph(
             used_fallback = True
 
     nodes: List[Dict[str, Any]] = []
-    node_points: List[Tuple[float, float]] = []
+    node_index = _NodeIndex(snap_tolerance)
     edges: List[Dict[str, Any]] = []
 
+    node_heartbeat = Heartbeat(total=len(wall_segments), callback=progress_callback, label="wall_graph_nodes")
     for segment in wall_segments:
         start = tuple(segment["start"])
         end = tuple(segment["end"])
-        start_node = _get_or_create_node(start, nodes, node_points, snap_tolerance)
-        end_node = _get_or_create_node(end, nodes, node_points, snap_tolerance)
+        start_node = node_index.get_or_create(start, nodes)
+        end_node = node_index.get_or_create(end, nodes)
 
         edges.append(
             {
@@ -50,13 +58,15 @@ def build_wall_graph(
                 "length": round(_distance(start, end), 6),
             }
         )
+        node_heartbeat.tick()
+    node_heartbeat.finish()
 
     adjacency: Dict[str, List[str]] = {node["id"]: [] for node in nodes}
     for edge in edges:
         adjacency[edge["start_node"]].append(edge["id"])
         adjacency[edge["end_node"]].append(edge["id"])
 
-    components = _connected_components(edges)
+    components = _connected_components(edges, adjacency)
 
     return {
         "nodes": nodes,
@@ -158,37 +168,45 @@ def _is_wall(entity: Dict[str, Any]) -> bool:
     return False
 
 
-def _get_or_create_node(
-    point: Tuple[float, float],
-    nodes: List[Dict[str, Any]],
-    node_points: List[Tuple[float, float]],
-    tolerance: float,
-) -> str:
-    for idx, existing in enumerate(node_points):
-        if _distance(point, existing) <= tolerance:
-            return nodes[idx]["id"]
+class _NodeIndex:
+    """SpatialIndex-backed replacement for the old O(n) linear scan per point
+    insert (which made wall-graph construction O(segments^2) overall). Ties
+    (multiple existing nodes within tolerance) resolve to the earliest-created
+    node, matching the original scan's "first match in insertion order"
+    behavior."""
 
-    node_id = f"node_{len(nodes) + 1:04d}"
-    nodes.append({"id": node_id, "point": [round(point[0], 6), round(point[1], 6)]})
-    node_points.append(point)
-    return node_id
+    def __init__(self, tolerance: float) -> None:
+        self._tolerance = max(0.0, float(tolerance))
+        self._index = SpatialIndex(cell_size=max(16.0, self._tolerance * 8.0))
+        self._insertion_order: Dict[str, int] = {}
+
+    def get_or_create(self, point: Tuple[float, float], nodes: List[Dict[str, Any]]) -> str:
+        candidates = self._index.within_radius(point, self._tolerance)
+        if candidates:
+            return min(candidates, key=lambda nid: self._insertion_order[nid])
+
+        node_id = f"node_{len(nodes) + 1:04d}"
+        nodes.append({"id": node_id, "point": [round(point[0], 6), round(point[1], 6)]})
+        self._insertion_order[node_id] = len(self._insertion_order)
+        self._index.insert(node_id, Bounds(point[0], point[1], point[0], point[1]))
+        return node_id
 
 
-def _connected_components(edges: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _connected_components(
+    edges: Sequence[Dict[str, Any]],
+    adjacency: Dict[str, List[str]],
+) -> List[Dict[str, Any]]:
+    """Group edges into connected wall networks via shared nodes.
+
+    Reuses the node->edge-ids adjacency map the caller already builds (for the
+    wall_network's own "adjacency" output field) instead of the previous
+    explicit O(edges^2) all-pairs shared-node scan: two edges are adjacent iff
+    they appear together in some node's edge list, so BFS over
+    adjacency[node] directly is O(edges) total.
+    """
     edge_by_id = {edge["id"]: edge for edge in edges}
-    neighbors: Dict[str, List[str]] = {edge["id"]: [] for edge in edges}
 
-    for a in edges:
-        for b in edges:
-            if a["id"] == b["id"]:
-                continue
-            if (
-                a["start_node"] in {b["start_node"], b["end_node"]}
-                or a["end_node"] in {b["start_node"], b["end_node"]}
-            ):
-                neighbors[a["id"]].append(b["id"])
-
-    visited = set()
+    visited: set[str] = set()
     components: List[Dict[str, Any]] = []
 
     for edge_id in sorted(edge_by_id):
@@ -202,7 +220,11 @@ def _connected_components(edges: Sequence[Dict[str, Any]]) -> List[Dict[str, Any
                 continue
             visited.add(cur)
             group.append(cur)
-            queue.extend(neighbors[cur])
+            cur_edge = edge_by_id[cur]
+            neighbor_edges = set(adjacency.get(cur_edge["start_node"], [])) | set(
+                adjacency.get(cur_edge["end_node"], [])
+            )
+            queue.extend(neighbor_edges - visited)
 
         wall_ids = sorted({edge_by_id[eid]["wall_id"] for eid in group})
         components.append(

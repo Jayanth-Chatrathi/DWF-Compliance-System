@@ -502,6 +502,130 @@ def results(job_id: str, user: dict = Depends(get_current_user)) -> ResultsRespo
     )
 
 
+# /results/{job_id} above loads every artifact into one response, including cad_model.json
+# and extracted_info.json - both routinely multi-GB on a full drawing (see 2026-07-22
+# incident: request never completed, Data Viewer showed nothing). The routes below serve the
+# same data per-tab and lazily, with a size guard so a huge tab returns a download link
+# instead of trying to inline gigabytes of JSON into an HTTP response and a browser tree view.
+_INLINE_PREVIEW_MAX_BYTES = 20_000_000  # 20 MB
+
+_TAB_FILENAMES = {
+    "dxf_semantic": "dxf_semantic.json",
+    "cad_model": "cad_model.json",
+    "processing_report": "processing_report.json",
+    "extracted_info": "extracted_info.json",
+}
+
+
+def _require_completed_job(job_id: str) -> Path:
+    job_dir = _job_dir(job_id)
+    status_file = _status_path(job_id)
+    if not job_dir.exists() or not status_file.exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+    current = _ensure_terminal_status(job_id, _read_json(status_file))
+    if current.get("status") != "completed":
+        raise HTTPException(status_code=409, detail="Results are not ready")
+    return job_dir
+
+
+@router.get("/results/{job_id}/summary")
+def results_summary(job_id: str, user: dict = Depends(get_current_user)) -> Dict[str, Any]:
+    """Lightweight dashboard data: only small top-level fields, never a full artifact parse."""
+    job_dir = _require_completed_job(job_id)
+
+    report_path = job_dir / "processing_report.json"
+    report = _read_json(report_path) if report_path.exists() else {}
+
+    summary_path = job_dir / "cad_model_summary.json"
+    if summary_path.exists():
+        cad_summary = _read_json(summary_path)
+    else:
+        # Older job, predates cad_model_summary.json being written alongside cad_model.json -
+        # degrade gracefully (total count only, no per-type breakdown) rather than parse a
+        # potentially multi-GB cad_model.json just to serve a dashboard number.
+        entity_counts = report.get("entity_counts") or {}
+        cad_summary = {
+            "total_entities": entity_counts.get("cad_total_entities", 0),
+            "document_count": None,
+            "global_type_counts": {},
+            "warning_count": len(report.get("warnings") or []),
+        }
+
+    # Same artifact list _collect_extracted_info() tracks, but just path existence - no file
+    # contents read, so this stays cheap regardless of how large those files are.
+    generated_files = {
+        key: str(job_dir / filename)
+        for key, filename in {
+            "dxf_semantic": "dxf_semantic.json",
+            "entity_registry": "entity_registry.json",
+            "cad_model": "cad_model.json",
+            "relation_graph": "relation_graph.json",
+            "page_semantic": "semantic/page_semantic.json",
+            "building_spatial_model": "building_spatial_model.json",
+            "building_knowledge_model": "building_knowledge_model.json",
+            "knowledge_graph": "knowledge_graph.json",
+            "compliance_report": "compliance_report.json",
+            "processing_report": "processing_report.json",
+            "run_manifest": "run_manifest.json",
+        }.items()
+        if (job_dir / filename).exists()
+    }
+
+    return {
+        "job_id": job_id,
+        "entity_count": (report.get("entity_counts") or {}).get("cad_total_entities", 0),
+        "total_entities": cad_summary.get("total_entities", 0),
+        "global_type_counts": cad_summary.get("global_type_counts", {}),
+        "layers_detected": len(report.get("layers_detected") or []),
+        "processing_time_seconds": report.get("processing_time_seconds"),
+        "generated_files": generated_files,
+    }
+
+
+@router.get("/results/{job_id}/tab/{tab}")
+def results_tab(job_id: str, tab: str, user: dict = Depends(get_current_user)) -> Dict[str, Any]:
+    """One artifact's JSON, fetched lazily per Data Viewer tab. Returns a too_large marker
+    (with a download link) instead of the content when the file exceeds the inline preview
+    threshold - no browser JSON tree view can usefully render gigabytes anyway."""
+    if tab not in _TAB_FILENAMES:
+        raise HTTPException(status_code=404, detail=f"Unknown tab: {tab}")
+    job_dir = _require_completed_job(job_id)
+
+    path = job_dir / _TAB_FILENAMES[tab]
+    if not path.exists():
+        # Deliberately not falling back to _collect_extracted_info() here for the
+        # extracted_info tab: that helper fully parses every other artifact (including
+        # cad_model.json, which can be multi-GB) to build its bundle - exactly the cost this
+        # endpoint exists to avoid. If it's missing, it wasn't generated during the pipeline
+        # run; report that rather than trigger an expensive rebuild on a GET request.
+        raise HTTPException(status_code=404, detail=f"{tab} not available for this job")
+
+    size_bytes = path.stat().st_size
+    if size_bytes > _INLINE_PREVIEW_MAX_BYTES:
+        return {
+            "too_large": True,
+            "tab": tab,
+            "size_bytes": size_bytes,
+            "download_url": f"/results/{job_id}/tab/{tab}/download",
+        }
+    return _read_json(path)
+
+
+@router.get("/results/{job_id}/tab/{tab}/download")
+def results_tab_download(job_id: str, tab: str, user: dict = Depends(get_current_user)) -> FileResponse:
+    if tab not in _TAB_FILENAMES:
+        raise HTTPException(status_code=404, detail=f"Unknown tab: {tab}")
+    job_dir = _require_completed_job(job_id)
+    path = job_dir / _TAB_FILENAMES[tab]
+    if not path.exists():
+        raise HTTPException(status_code=404, detail=f"{tab} not available for this job")
+    return FileResponse(path, media_type="application/json", filename=f"{job_id}_{tab}.json")
+
+
+# Broader artifact list than the JsonViewer tabs above (also covers relation_graph,
+# compliance_report, spatial/knowledge models) - general-purpose download-any-artifact
+# capability. Safe at any file size since FileResponse streams from disk without ever
+# holding the content in memory, unlike the JSON-returning endpoints above.
 _RAW_ARTIFACTS = {
     "dxf_semantic": "dxf_semantic.json",
     "cad_model": "cad_model.json",

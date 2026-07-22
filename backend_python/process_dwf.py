@@ -52,7 +52,39 @@ def _emit_progress(
     callback(stage, message, progress, details or {})
 
 
-def _build_cad_model_from_parsed(parsed: DXFParseResult, domain_profile: str = "building") -> Dict[str, Any]:
+def _make_stage_progress_relay(
+    progress_callback: Optional[ProgressCallback],
+    stage: str,
+    stage_progress: int,
+) -> Callable[[str, Dict[str, Any]], None]:
+    """Bridge a sub-module's (name, heartbeat-details) callback into this
+    module's (stage, message, progress, details) contract - same idea as the
+    relation-graph stage's own inline `_relation_progress` below, generalized
+    so the CAD-model (58%) and spatial-model (87%) stages, which previously
+    had zero progress feedback for their now-indexed O(n) passes, stream live
+    processed/total/rate heartbeats too instead of appearing frozen."""
+
+    def _relay(name: str, details: Dict[str, Any]) -> None:
+        processed = details.get("processed")
+        total = details.get("total")
+        rate = details.get("items_per_second")
+        if processed is not None and total:
+            pct = details.get("processed_pct")
+            message = f"{name}: {processed}/{total} ({pct}%)"
+            if rate:
+                message += f" - {rate}/s"
+        else:
+            message = name
+        _emit_progress(progress_callback, stage, message, stage_progress, details)
+
+    return _relay
+
+
+def _build_cad_model_from_parsed(
+    parsed: DXFParseResult,
+    domain_profile: str = "building",
+    progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+) -> Dict[str, Any]:
     sem_doc = {
         "file": parsed.source_path.name,
         "entity_count": len(parsed.entities),
@@ -75,7 +107,10 @@ def _build_cad_model_from_parsed(parsed: DXFParseResult, domain_profile: str = "
             for e in parsed.entities
         ],
     }
-    model = KnowledgeBuilder(domain_profile=domain_profile).build({"documents": [sem_doc]})
+    model = KnowledgeBuilder(domain_profile=domain_profile).build(
+        {"documents": [sem_doc]},
+        progress_callback=progress_callback,
+    )
     return model.to_dict()
 
 
@@ -202,6 +237,7 @@ def process_dwg(
     page_semantic_path = output_dir / "semantic" / "page_semantic.json"
     entity_registry_path = output_dir / "entity_registry.json"
     cad_model_path = output_dir / "cad_model.json"
+    cad_model_summary_path = output_dir / "cad_model_summary.json"
     relation_graph_path = output_dir / "relation_graph.json"
     spatial_model_path = output_dir / "building_spatial_model.json"
     knowledge_model_path = output_dir / "building_knowledge_model.json"
@@ -311,8 +347,28 @@ def process_dwg(
         )
 
         _emit_progress(progress_callback, "Building model", "Building CAD model", 58)
-        cad_model = _build_cad_model_from_parsed(parsed, domain_profile=domain_profile)
+        cad_model = _build_cad_model_from_parsed(
+            parsed,
+            domain_profile=domain_profile,
+            progress_callback=_make_stage_progress_relay(progress_callback, "Building model", 58),
+        )
         cad_model_path.write_text(json.dumps(cad_model, indent=2), encoding="utf-8")
+        # Written alongside cad_model.json (which can reach multiple GB on a full drawing) so
+        # any caller that only needs top-level counts - like the frontend's summary dashboard -
+        # never has to parse the full file. Free to compute here since cad_model is already
+        # in memory; the alternative is every summary request re-parsing gigabytes of JSON.
+        cad_model_summary_path.write_text(
+            json.dumps(
+                {
+                    "total_entities": cad_model.get("total_entities", 0),
+                    "document_count": cad_model.get("document_count", 0),
+                    "global_type_counts": cad_model.get("global_type_counts", {}),
+                    "warning_count": len(cad_model.get("warnings", []) or []),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
 
         report["entity_counts"]["cad_total_entities"] = int(cad_model.get("total_entities", 0))
         _emit_progress(
@@ -341,6 +397,12 @@ def process_dwg(
             output_dir=normalized_dir,
             max_workers=resolved_normalize_workers,
             spatial_index_backend=resolved_spatial_backend,
+            # Relationships are computed once below, over every page's entities
+            # together ("Building relation graph", 85%) - that pass is a
+            # superset of (and, for multi-page drawings, more correct than) a
+            # per-page pass, so doing it again here would silently duplicate
+            # the single most expensive stage in the pipeline for no benefit.
+            compute_relationships=False,
             progress_callback=lambda name, details: _emit_progress(
                 progress_callback,
                 "Normalizing page geometry",
@@ -418,6 +480,7 @@ def process_dwg(
             output_path=spatial_model_path,
             debug_output_path=spatial_debug_path,
             entity_registry_path=entity_registry_path,
+            progress_callback=_make_stage_progress_relay(progress_callback, "Building model", 87),
         )
         _emit_progress(progress_callback, "Building model", "Building knowledge model", 91)
         knowledge_model = build_knowledge_model(

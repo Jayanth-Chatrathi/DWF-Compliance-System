@@ -9,11 +9,6 @@ const TABS = [
   { key: "processing_report", label: "Processing Report" },
 ];
 
-// cad_model.json / dxf_semantic.json can be hundreds of MB to multiple GB on
-// large drawings - rendering that much JSON in-browser will hang the tab, so
-// warn and require an explicit click instead of auto-fetching.
-const LARGE_FILE_WARN_BYTES = 20 * 1024 * 1024;
-
 function filterJson(value, query) {
   if (!query) return value;
   const q = query.toLowerCase();
@@ -46,54 +41,67 @@ function filterJson(value, query) {
 function formatBytes(bytes) {
   if (!bytes) return "0 B";
   const units = ["B", "KB", "MB", "GB"];
-  const exp = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
-  return `${(bytes / 1024 ** exp).toFixed(exp === 0 ? 0 : 1)} ${units[exp]}`;
+  let value = bytes;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  return `${value.toFixed(value >= 100 || unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
 }
 
-// GET /results/{job_id} only returns lightweight summaries for these two -
-// their full content (can be 1GB+) must be fetched on demand.
-const RAW_FETCH_TABS = new Set(["dxf_semantic", "cad_model"]);
-
-function JsonViewer({ results, jobId }) {
-  const [activeTab, setActiveTab] = useState("extracted_info");
+function JsonViewer({ jobId }) {
+  const [activeTab, setActiveTab] = useState("processing_report");
   const [query, setQuery] = useState("");
-  const [rawCache, setRawCache] = useState({});
-  const [loadingTab, setLoadingTab] = useState(null);
-  const [loadError, setLoadError] = useState("");
-  const [confirmedLarge, setConfirmedLarge] = useState({});
-
-  const generatedFiles = results?.extracted_info?.generated_files || {};
-  const sizeBytes = generatedFiles[activeTab]?.size_bytes ?? null;
-  const isLarge = sizeBytes != null && sizeBytes > LARGE_FILE_WARN_BYTES;
-  const needsFetch = RAW_FETCH_TABS.has(activeTab);
-  const readyToFetch = needsFetch && (!isLarge || confirmedLarge[activeTab]) && rawCache[activeTab] === undefined;
+  // Per-tab cache so switching tabs back and forth doesn't refetch. Each entry is either
+  // { loading: true }, { error: string }, { tooLarge: true, sizeBytes, downloadUrl }, or
+  // { data: object }.
+  const [tabState, setTabState] = useState({});
 
   useEffect(() => {
-    if (!readyToFetch || !jobId) return;
-    let cancelled = false;
-    setLoadingTab(activeTab);
-    setLoadError("");
+    if (!jobId || !activeTab) return;
+    if (tabState[activeTab]) return; // already loaded/loading
+
+    setTabState((prev) => ({ ...prev, [activeTab]: { loading: true } }));
+
     api
-      .get(`/results/${jobId}/raw/${activeTab}`)
+      .get(`/results/${jobId}/tab/${activeTab}`)
       .then(({ data }) => {
-        if (!cancelled) setRawCache((prev) => ({ ...prev, [activeTab]: data }));
+        if (data && data.too_large) {
+          setTabState((prev) => ({
+            ...prev,
+            [activeTab]: { tooLarge: true, sizeBytes: data.size_bytes, downloadUrl: data.download_url },
+          }));
+        } else {
+          setTabState((prev) => ({ ...prev, [activeTab]: { data } }));
+        }
       })
       .catch((err) => {
-        if (!cancelled) setLoadError(err?.response?.data?.detail || "Failed to load full JSON.");
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingTab(null);
+        setTabState((prev) => ({
+          ...prev,
+          [activeTab]: { error: err?.response?.data?.detail || "Failed to load this tab." },
+        }));
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [readyToFetch, activeTab, jobId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jobId, activeTab]);
 
-  const rawData = needsFetch ? rawCache[activeTab] || {} : results?.[activeTab] || {};
+  const current = tabState[activeTab];
+  const rawData = current?.data || {};
   const filteredData = useMemo(() => filterJson(rawData, query) || {}, [rawData, query]);
 
-  const showLargeFileGate = needsFetch && isLarge && !confirmedLarge[activeTab];
-  const showLoading = loadingTab === activeTab;
+  function handleDownload() {
+    // Downloads must also carry the auth header, so route through the authenticated
+    // client instead of a plain <a href> GET (which would 401 - no way to attach a
+    // bearer token to a browser-navigated request).
+    api.get(current.downloadUrl, { responseType: "blob" }).then(({ data }) => {
+      const url = window.URL.createObjectURL(data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${jobId}_${activeTab}.json`;
+      link.click();
+      window.URL.revokeObjectURL(url);
+    });
+  }
 
   return (
     <section className="card">
@@ -110,41 +118,42 @@ function JsonViewer({ results, jobId }) {
           </button>
         ))}
       </div>
-      <input
-        className="search"
-        type="text"
-        placeholder="Search key or value"
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-      />
-      <div className="json-wrap">
-        {showLargeFileGate ? (
-          <p className="muted" style={{ fontSize: "0.85rem" }}>
-            This file is {formatBytes(sizeBytes)} — loading it in the browser may be slow or unresponsive.{" "}
-            <button
-              type="button"
-              className="tab"
-              onClick={() => setConfirmedLarge((prev) => ({ ...prev, [activeTab]: true }))}
-            >
-              Load anyway
-            </button>
-          </p>
-        ) : showLoading ? (
-          <p className="muted">Loading…</p>
-        ) : loadError ? (
-          <p className="muted">{loadError}</p>
-        ) : (
-          <ReactJson
-            src={filteredData}
-            name={false}
-            collapsed={2}
-            enableClipboard={false}
-            displayObjectSize={true}
-            displayDataTypes={false}
-            theme="bright:inverted"
+
+      {!jobId ? (
+        <p className="muted" style={{ fontSize: "0.82rem" }}>Run processing to view extracted data.</p>
+      ) : current?.loading ? (
+        <p className="muted" style={{ fontSize: "0.82rem" }}>Loading {activeTab}...</p>
+      ) : current?.error ? (
+        <p className="muted" style={{ fontSize: "0.82rem" }}>{current.error}</p>
+      ) : current?.tooLarge ? (
+        <div className="json-too-large" style={{ padding: "1rem", fontSize: "0.85rem" }}>
+          <p>This file is {formatBytes(current.sizeBytes)} — too large to preview inline.</p>
+          <button type="button" className="tab" onClick={handleDownload}>
+            Download {activeTab}.json
+          </button>
+        </div>
+      ) : (
+        <>
+          <input
+            className="search"
+            type="text"
+            placeholder="Search key or value"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
           />
-        )}
-      </div>
+          <div className="json-wrap">
+            <ReactJson
+              src={filteredData}
+              name={false}
+              collapsed={2}
+              enableClipboard={false}
+              displayObjectSize={true}
+              displayDataTypes={false}
+              theme="bright:inverted"
+            />
+          </div>
+        </>
+      )}
     </section>
   );
 }

@@ -291,8 +291,10 @@ function App() {
     return response.data;
   }
 
-  async function fetchResults(id) {
-    const response = await api.get(`/results/${id}`);
+  // Lightweight dashboard data only (small top-level fields) - never the full multi-GB
+  // artifacts. Data Viewer tabs are fetched separately, lazily, per tab (see JsonViewer).
+  async function fetchSummary(id) {
+    const response = await api.get(`/results/${id}/summary`);
     return response.data;
   }
 
@@ -341,8 +343,8 @@ function App() {
 
           if (status.status === "completed") {
             clearInterval(pollRef.current); pollRef.current = null;
-            const data = await fetchResults(uploaded.job_id);
-            setResults(data);
+            const data = await fetchSummary(uploaded.job_id);
+            setResults({ job_id: uploaded.job_id, ...data });
             const finalEvents = await fetchEvents(uploaded.job_id, 0);
             setEvents(finalEvents?.events || []);
             lastEventSeqRef.current = finalEvents?.events?.length ? finalEvents.events[finalEvents.events.length - 1].seq || 0 : 0;
@@ -365,8 +367,7 @@ function App() {
     }
   };
 
-  const extractedInfo  = results?.extracted_info || {};
-  const generatedFiles = extractedInfo?.generated_files || {};
+  const generatedFiles = results?.generated_files || {};
   const eta            = estimateEta(statusData, events);
 
   /* ── Page Renderers ── */
@@ -394,7 +395,7 @@ function App() {
     return (
       <div className="layout layout-single">
         <div className="reveal-card" style={{ "--delay": "0ms" }}>
-          <JsonViewer results={results} jobId={jobId} />
+          <JsonViewer jobId={results?.job_id} />
         </div>
       </div>
     );

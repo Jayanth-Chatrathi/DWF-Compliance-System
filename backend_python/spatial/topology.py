@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from entity_store.cache import EntityRegistryCache
 
 from .graph import build_wall_graph
 from .rooms import detect_openings, detect_rooms, detect_spatial_containment
+
+ProgressCallback = Callable[[str, Dict[str, Any]], None]
 
 
 def build_spatial_model(
@@ -17,14 +19,29 @@ def build_spatial_model(
     output_path: Path,
     debug_output_path: Path,
     entity_registry_path: Path | None = None,
+    progress_callback: Optional[ProgressCallback] = None,
 ) -> Dict[str, Any]:
+    def _heartbeat_adapter(name: str) -> Optional[Callable[[Dict[str, Any]], None]]:
+        if progress_callback is None:
+            return None
+        return lambda details: progress_callback(name, details)
+
     payload = json.loads(page_semantic_path.read_text(encoding="utf-8"))
     entities = _flatten_entities(payload, page_semantic_path, entity_registry_path=entity_registry_path)
 
-    wall_graph = build_wall_graph(entities)
+    wall_graph = build_wall_graph(entities, progress_callback=_heartbeat_adapter("Building wall graph"))
     rooms, room_polygons = detect_rooms(wall_graph)
-    openings = detect_openings(entities, wall_graph.get("wall_segments", []))
-    containment = detect_spatial_containment(rooms, room_polygons, entities)
+    openings = detect_openings(
+        entities,
+        wall_graph.get("wall_segments", []),
+        progress_callback=_heartbeat_adapter("Detecting door/window openings"),
+    )
+    containment = detect_spatial_containment(
+        rooms,
+        room_polygons,
+        entities,
+        progress_callback=_heartbeat_adapter("Detecting room containment"),
+    )
     warnings = _classification_warnings(entities, wall_graph, rooms)
 
     model = {

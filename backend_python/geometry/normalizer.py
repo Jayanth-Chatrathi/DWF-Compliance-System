@@ -39,6 +39,7 @@ def normalize_page_file(
     output_dir: Path = Path("normalized"),
     spatial_index_backend: str | None = None,
     progress_callback: Optional[ProgressCallback] = None,
+    compute_relationships: bool = True,
 ) -> NormalizedPageGeometry:
     payload = json.loads(page_file.read_text(encoding="utf-8"))
     page_id = str(payload.get("page_id", page_file.stem))
@@ -57,20 +58,38 @@ def normalize_page_file(
     )
 
     entities_dict = [e.to_dict() for e in normalized_entities]
-    apply_relationships(
-        entities_dict,
-        spatial_index_backend=spatial_index_backend,
-        progress_callback=lambda name, details: _emit(progress_callback, name, {"page_id": page_id, **details}),
-    )
-    _emit(
-        progress_callback,
-        "Relationship detection complete",
-        {
-            "page_id": page_id,
-            "entity_count": len(entities_dict),
-            "relationship_mode": "full",
-        },
-    )
+    if compute_relationships:
+        # Full-pipeline callers (process_dwf.py) skip this: it only relates
+        # entities within this single page, and its output is superseded by
+        # the whole-drawing RelationEngine pass that builds relation_graph.json
+        # from every page's entities together (also catches cross-page
+        # relations this per-page pass can't see). Running both duplicated the
+        # single most expensive pass in the pipeline. Kept opt-in for direct/
+        # standalone callers (tests, CLI) that only have one page's data.
+        apply_relationships(
+            entities_dict,
+            spatial_index_backend=spatial_index_backend,
+            progress_callback=lambda name, details: _emit(progress_callback, name, {"page_id": page_id, **details}),
+        )
+        _emit(
+            progress_callback,
+            "Relationship detection complete",
+            {
+                "page_id": page_id,
+                "entity_count": len(entities_dict),
+                "relationship_mode": "full",
+            },
+        )
+    else:
+        _emit(
+            progress_callback,
+            "Relationship detection skipped",
+            {
+                "page_id": page_id,
+                "entity_count": len(entities_dict),
+                "relationship_mode": "deferred_to_whole_drawing_pass",
+            },
+        )
 
     entity_objects = [NormalizedGeometryEntity(**e) for e in entities_dict]
     counts = dict(Counter(e.primitive_type for e in entity_objects))
@@ -97,6 +116,7 @@ def normalize_pages_directory(
     progress_callback: Optional[ProgressCallback] = None,
     max_workers: Optional[int] = None,
     spatial_index_backend: str | None = None,
+    compute_relationships: bool = True,
 ) -> List[NormalizedPageGeometry]:
     page_files = sorted(pages_dir.glob("page_*.json"))
     total = len(page_files)
@@ -113,6 +133,7 @@ def normalize_pages_directory(
                     output_dir=output_dir,
                     spatial_index_backend=spatial_index_backend,
                     progress_callback=progress_callback,
+                    compute_relationships=compute_relationships,
                 )
             )
             _emit(progress_callback, "Normalize directory page complete", {"index": idx, "total": total, "file": str(page_file)})
@@ -124,7 +145,9 @@ def normalize_pages_directory(
     payload_by_index: Dict[int, Dict[str, Any]] = {}
     with ProcessPoolExecutor(max_workers=resolved_workers) as executor:
         futures = {
-            idx: executor.submit(_normalize_page_worker, str(page_file), str(output_dir), spatial_index_backend)
+            idx: executor.submit(
+                _normalize_page_worker, str(page_file), str(output_dir), spatial_index_backend, compute_relationships
+            )
             for idx, page_file in enumerate(page_files, start=1)
         }
         for idx in sorted(futures):
@@ -139,7 +162,9 @@ def normalize_pages_directory(
     return results
 
 
-def _normalize_page_worker(page_file: str, output_dir: str, spatial_index_backend: str | None) -> Dict[str, Any]:
+def _normalize_page_worker(
+    page_file: str, output_dir: str, spatial_index_backend: str | None, compute_relationships: bool = True
+) -> Dict[str, Any]:
     captured_events: List[Dict[str, Any]] = []
 
     def _capture(name: str, details: Dict[str, Any]) -> None:
@@ -150,6 +175,7 @@ def _normalize_page_worker(page_file: str, output_dir: str, spatial_index_backen
         output_dir=Path(output_dir),
         spatial_index_backend=spatial_index_backend,
         progress_callback=_capture,
+        compute_relationships=compute_relationships,
     )
     return {
         "page": page.to_dict(),

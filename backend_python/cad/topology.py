@@ -10,9 +10,15 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+from progress import Heartbeat
+from spatial.bounds import Bounds
+from spatial.index import SpatialIndex
 
 from .spatial import SNAP_TOLERANCE, _dist, _snapped
+
+ProgressCallback = Callable[[Dict[str, Any]], None]
 
 PARALLEL_ANGLE_TOL_DEG  = 5.0    # degrees within which two lines are "parallel"
 PERP_ANGLE_TOL_DEG      = 5.0    # degrees within which two lines are "perpendicular"
@@ -77,8 +83,25 @@ class TopologyReport:
 def analyse_topology(
     wall_entities: List[Dict[str, Any]],
     tolerance: float = SNAP_TOLERANCE,
+    nearby_distance: float = 500.0,
+    progress_callback: Optional[ProgressCallback] = None,
 ) -> TopologyReport:
-    """Analyse geometric relationships between classified WALL entities."""
+    """Analyse geometric relationships between classified WALL entities.
+
+    Wall-pair candidates (for connected/parallel/perpendicular) go through a
+    SpatialIndex broad-phase query bounded by `nearby_distance`, same pattern
+    and same default as relations/engine.py's RelationEngine - see that
+    module for why PARALLEL/PERPENDICULAR there is also proximity-bounded
+    rather than a true all-pairs angle match: without a distance cutoff, an
+    orthogonal building with thousands of walls (the overwhelming majority at
+    0deg/90deg) would report every wall as "parallel" to every other wall on
+    every floor, which is neither useful nor bounded in output size. This
+    keeps cad_model.json's topology consistent with relation_graph.json
+    instead of silently diverging as a second, unbounded implementation.
+    Endpoint-gap opening-candidate detection is unconditionally
+    proximity-bounded already (opening_tol_max) and is accelerated with no
+    change in results.
+    """
     relationships: List[WallRelationship] = []
     opening_candidates: List[Dict[str, Any]] = []
 
@@ -89,21 +112,41 @@ def analyse_topology(
         angles[eid] = _wall_angle(w.get("geometry") or {})
 
     n = len(wall_entities)
-    for i in range(n):
-        for j in range(i + 1, n):
-            ei = wall_entities[i]
-            ej = wall_entities[j]
-            eid_i = ei.get("entity_id", "")
-            eid_j = ej.get("entity_id", "")
-            gi = ei.get("geometry") or {}
-            gj = ej.get("geometry") or {}
+    id_to_entity = {w.get("entity_id", ""): w for w in wall_entities}
+    wall_index = SpatialIndex(cell_size=max(16.0, nearby_distance / 2.0))
+    wall_bounds: Dict[str, Bounds] = {}
+    for w in wall_entities:
+        eid = w.get("entity_id", "")
+        geo = w.get("geometry") or {}
+        s = geo.get("start", [0.0, 0.0])
+        e = geo.get("end", [0.0, 0.0])
+        bounds = Bounds(min(s[0], e[0]), min(s[1], e[1]), max(s[0], e[0]), max(s[1], e[1]))
+        wall_bounds[eid] = bounds
+        wall_index.insert(eid, bounds)
 
-            si = gi.get("start", [0.0, 0.0])
-            ei_end = gi.get("end", [0.0, 0.0])
+    pair_heartbeat = Heartbeat(total=n, callback=progress_callback, label="wall_topology_pairs")
+    seen_wall_pairs: Set[Tuple[str, str]] = set()
+    for ei in wall_entities:
+        eid_i = ei.get("entity_id", "")
+        gi = ei.get("geometry") or {}
+        si = gi.get("start", [0.0, 0.0])
+        ei_end = gi.get("end", [0.0, 0.0])
+        ai = angles.get(eid_i)
+
+        query_bounds = wall_bounds[eid_i].expanded(max(tolerance, nearby_distance))
+        for eid_j in wall_index.intersects(query_bounds):
+            if eid_j == eid_i:
+                continue
+            pair_key = (eid_i, eid_j) if eid_i <= eid_j else (eid_j, eid_i)
+            if pair_key in seen_wall_pairs:
+                continue
+            seen_wall_pairs.add(pair_key)
+
+            ej = id_to_entity[eid_j]
+            gj = ej.get("geometry") or {}
             sj = gj.get("start", [0.0, 0.0])
             ej_end = gj.get("end", [0.0, 0.0])
 
-            # Check endpoint connectivity
             connected = (
                 _snapped(si, sj, tolerance)
                 or _snapped(si, ej_end, tolerance)
@@ -112,30 +155,30 @@ def analyse_topology(
             )
             if connected:
                 relationships.append(WallRelationship(
-                    entity_id_a=eid_i,
-                    entity_id_b=eid_j,
+                    entity_id_a=pair_key[0],
+                    entity_id_b=pair_key[1],
                     relationship="connected",
                     evidence=["shared_endpoint"],
                 ))
 
-            # Check angular relationships (independent of connectivity)
-            ai = angles.get(eid_i)
             aj = angles.get(eid_j)
             if ai is not None and aj is not None:
                 if _angles_parallel(ai, aj):
                     relationships.append(WallRelationship(
-                        entity_id_a=eid_i,
-                        entity_id_b=eid_j,
+                        entity_id_a=pair_key[0],
+                        entity_id_b=pair_key[1],
                         relationship="parallel",
                         evidence=[f"angle_diff_{round(abs(ai-aj)%180, 1)}deg"],
                     ))
                 elif _angles_perpendicular(ai, aj):
                     relationships.append(WallRelationship(
-                        entity_id_a=eid_i,
-                        entity_id_b=eid_j,
+                        entity_id_a=pair_key[0],
+                        entity_id_b=pair_key[1],
                         relationship="perpendicular",
                         evidence=[f"angle_diff_{round(abs(abs(ai-aj)%180-90), 1)}deg_from_90"],
                     ))
+        pair_heartbeat.tick()
+    pair_heartbeat.finish()
 
     # Detect near-miss endpoints as opening candidates
     all_endpoints: List[Tuple[str, str, List[float]]] = []
@@ -149,9 +192,19 @@ def analyse_topology(
 
     opening_tol_min = tolerance * 2
     opening_tol_max = tolerance * 30
+
+    endpoint_index = SpatialIndex(cell_size=max(16.0, opening_tol_max * 2))
+    for idx, (eid, key, pt) in enumerate(all_endpoints):
+        endpoint_index.insert(f"{idx}", Bounds(pt[0], pt[1], pt[0], pt[1]))
+
     seen_pairs: Set[Tuple[str, str]] = set()
-    for a_eid, a_key, a_pt in all_endpoints:
-        for b_eid, b_key, b_pt in all_endpoints:
+    endpoint_heartbeat = Heartbeat(total=len(all_endpoints), callback=progress_callback, label="opening_candidates")
+    for idx, (a_eid, a_key, a_pt) in enumerate(all_endpoints):
+        for cand in endpoint_index.within_radius(tuple(a_pt), opening_tol_max):
+            j = int(cand)
+            if j == idx:
+                continue
+            b_eid, b_key, b_pt = all_endpoints[j]
             if a_eid == b_eid:
                 continue
             pair_key = tuple(sorted([f"{a_eid}_{a_key}", f"{b_eid}_{b_key}"]))
@@ -168,6 +221,8 @@ def analyse_topology(
                     "gap_distance": round(d, 4),
                     "evidence": ["near_miss_endpoint_gap"],
                 })
+        endpoint_heartbeat.tick()
+    endpoint_heartbeat.finish()
 
     connected_count = sum(1 for r in relationships if r.relationship == "connected")
     parallel_count  = sum(1 for r in relationships if r.relationship == "parallel")

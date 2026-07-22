@@ -12,12 +12,18 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+from progress import Heartbeat
+from spatial.bounds import Bounds
+from spatial.index import SpatialIndex
 
 from .models import BoundingBox
 
 # Tolerance for considering two endpoints the same point
 SNAP_TOLERANCE = 2.0   # drawing units
+
+ProgressCallback = Callable[[Dict[str, Any]], None]
 
 
 # ── point helpers ──────────────────────────────────────────────────────────────
@@ -69,24 +75,49 @@ class ConnectedGroup:
 def find_connected_lines(
     line_entities: List[Dict[str, Any]],
     tolerance: float = SNAP_TOLERANCE,
+    progress_callback: Optional[ProgressCallback] = None,
 ) -> List[ConnectedGroup]:
     """Group LINE entities by shared endpoints (within tolerance).
 
     Returns one ConnectedGroup per connected component.
+
+    Broad-phase candidate lookup goes through a SpatialIndex (R-tree/grid, see
+    spatial/index.py) keyed by each line's own bounding box expanded by
+    `tolerance`: if either endpoint of line B lies within `tolerance` of an
+    endpoint of line A, that point necessarily lies inside A's expanded bbox,
+    so it's also inside B's own bbox - meaning bbox(B) intersects the query
+    region with no false negatives. This turns the O(n^2) all-pairs endpoint
+    scan into O(n * k) where k is the (typically small, locally-bounded)
+    candidate count per line, instead of scanning every other line.
     """
-    # Build adjacency: entity_id -> [entity_id]
     n = len(line_entities)
     if n == 0:
         return []
 
+    id_to_entity = {e["entity_id"]: e for e in line_entities}
     adj: Dict[str, Set[str]] = {e["entity_id"]: set() for e in line_entities}
-    for i, ei in enumerate(line_entities):
+
+    index = SpatialIndex(cell_size=max(16.0, tolerance * 8.0))
+    entity_bounds: Dict[str, Bounds] = {}
+    for e in line_entities:
+        geo = e.get("geometry") or {}
+        s = geo.get("start", [0.0, 0.0])
+        end = geo.get("end", [0.0, 0.0])
+        bounds = Bounds(min(s[0], end[0]), min(s[1], end[1]), max(s[0], end[0]), max(s[1], end[1]))
+        entity_bounds[e["entity_id"]] = bounds
+        index.insert(e["entity_id"], bounds)
+
+    heartbeat = Heartbeat(total=n, callback=progress_callback, label="connect_lines")
+    for ei in line_entities:
+        eid_i = ei["entity_id"]
         gi = ei.get("geometry") or {}
         si = gi.get("start", [0.0, 0.0])
         ei_end = gi.get("end", [0.0, 0.0])
-        for j, ej in enumerate(line_entities):
-            if i == j:
+        query_bounds = entity_bounds[eid_i].expanded(tolerance)
+        for eid_j in index.intersects(query_bounds):
+            if eid_j == eid_i or eid_j in adj[eid_i]:
                 continue
+            ej = id_to_entity[eid_j]
             gj = ej.get("geometry") or {}
             sj = gj.get("start", [0.0, 0.0])
             ej_end = gj.get("end", [0.0, 0.0])
@@ -96,8 +127,10 @@ def find_connected_lines(
                 or _snapped(ei_end, sj, tolerance)
                 or _snapped(ei_end, ej_end, tolerance)
             ):
-                adj[ei["entity_id"]].add(ej["entity_id"])
-                adj[ej["entity_id"]].add(ei["entity_id"])
+                adj[eid_i].add(eid_j)
+                adj[eid_j].add(eid_i)
+        heartbeat.tick()
+    heartbeat.finish()
 
     # BFS connected components
     visited: Set[str] = set()

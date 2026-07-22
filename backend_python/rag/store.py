@@ -1,10 +1,11 @@
-"""Weaviate Cloud vector store — one shared collection, partitioned by job_id.
+"""Weaviate Cloud vector store — one shared collection across all jobs, scoped by job_id.
 
-Originally this created one collection per job (`Dwf{job_id}`), but Weaviate
-Cloud's free Sandbox tier caps an instance at 1 collection total, so the
-second job ever processed failed ingestion with USAGE_LIMIT_EXCEEDED. All
-jobs now share a single collection and are isolated via a `job_id` property
-filter at query/delete time instead of at the schema level.
+Was one collection per job (`Dwf{job_id}`), which works on a plan with no collection-count
+cap but hits a hard wall on Weaviate Cloud's free tier (limit: 1 collection per instance) -
+every job after the first failed ingestion permanently blocked every job after it with a 429
+USAGE_LIMIT_EXCEEDED, since nothing ever freed the slot. One shared collection, with `job_id`
+already a stored property, sidesteps the limit entirely: create-if-missing instead of
+delete-and-recreate, and every read/write is scoped with a job_id filter.
 """
 
 from __future__ import annotations
@@ -55,7 +56,8 @@ class WeaviateStore:
         )
 
     def delete_job_chunks(self, client: weaviate.WeaviateClient) -> None:
-        """Remove any previously-ingested chunks for this job (re-ingestion)."""
+        """Remove any previously-ingested chunks for this job (idempotent re-ingestion),
+        without touching any other job's data in the shared collection."""
         if not client.collections.exists(self._name):
             return
         client.collections.get(self._name).data.delete_many(
