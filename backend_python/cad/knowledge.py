@@ -18,7 +18,7 @@ import math as _math
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from .classifier import EntityClassifier
 from .entities import (
@@ -30,6 +30,9 @@ from .layers import build_layer_table
 from .models import BoundingBox, CADEntity, CADEntityType
 from .spatial import bbox_from_points, detect_room_candidates, find_connected_lines
 from .topology import TopologyReport, analyse_topology
+
+
+ProgressCallback = Callable[[str, Dict[str, Any]], None]
 
 
 _PRIMITIVE_TYPE_MAP = {
@@ -140,13 +143,20 @@ class KnowledgeBuilder:
         data = json.loads(Path(semantic_json_path).read_text(encoding="utf-8"))
         return self.build(data, source_folder=str(Path(semantic_json_path).parent))
 
-    def build(self, data: Dict[str, Any], source_folder: str = "") -> CADKnowledgeModel:
+    def build(
+        self,
+        data: Dict[str, Any],
+        source_folder: str = "",
+        progress_callback: Optional[ProgressCallback] = None,
+    ) -> CADKnowledgeModel:
         docs_raw: List[Dict[str, Any]] = data.get("documents", [])
         if not docs_raw:
             # Single-document format
             docs_raw = [data]
 
-        cad_docs: List[CADDocument] = [self._process_document(d) for d in docs_raw]
+        cad_docs: List[CADDocument] = [
+            self._process_document(d, progress_callback=progress_callback) for d in docs_raw
+        ]
         global_counts: Dict[str, int] = Counter()
         total = 0
         for doc in cad_docs:
@@ -164,7 +174,11 @@ class KnowledgeBuilder:
 
     # ── document-level processing ─────────────────────────────────────────────
 
-    def _process_document(self, doc: Dict[str, Any]) -> CADDocument:
+    def _process_document(
+        self,
+        doc: Dict[str, Any],
+        progress_callback: Optional[ProgressCallback] = None,
+    ) -> CADDocument:
         source_file: str = doc.get("file") or doc.get("source_file", "unknown")
         raw_entities: List[Dict[str, Any]] = doc.get("entities", [])
         warnings: List[str] = []
@@ -319,10 +333,18 @@ class KnowledgeBuilder:
                 if entity.primitive_type == "POLYLINE":
                     polyline_dicts.append(e_dict)
 
+        def _heartbeat_adapter(name: str) -> Optional[Callable[[Dict[str, Any]], None]]:
+            if progress_callback is None:
+                return None
+            return lambda details: progress_callback(name, details)
+
         room_candidates = [rc.to_dict() for rc in detect_room_candidates(polyline_dicts)]
-        line_groups     = [g.to_dict()  for g in find_connected_lines(line_dicts)]
+        line_groups     = [
+            g.to_dict()
+            for g in find_connected_lines(line_dicts, progress_callback=_heartbeat_adapter("Connecting line endpoints"))
+        ]
         wall_dicts      = [w.to_dict()  for w in walls]
-        topology        = analyse_topology(wall_dicts)
+        topology        = analyse_topology(wall_dicts, progress_callback=_heartbeat_adapter("Analysing wall topology"))
         type_counts     = dict(Counter(e.cad_type.value for e in cad_entities))
 
         return CADDocument(

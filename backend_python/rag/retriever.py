@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from weaviate.classes.query import MetadataQuery
+from weaviate.classes.query import Filter, MetadataQuery
 
 from .embedder import OpenAIEmbedder
-from .store import WeaviateStore, _collection_name, get_client
+from .store import _COLLECTION_NAME, get_client
 
 
 class HybridRetriever:
@@ -19,17 +19,19 @@ class HybridRetriever:
 
     def retrieve(self, question: str) -> List[Dict[str, Any]]:
         query_vector = self._embedder.embed_query(question)
-        name = _collection_name(self.job_id)
 
         with get_client() as client:
-            if not client.collections.exists(name):
+            if not client.collections.exists(_COLLECTION_NAME):
                 return []
 
-            results = client.collections.get(name).query.hybrid(
+            # job_id filter is required here: the collection is shared across every job
+            # (see rag/store.py), so without it results would mix in other jobs' chunks.
+            results = client.collections.get(_COLLECTION_NAME).query.hybrid(
                 query=question,
                 vector=query_vector,
                 alpha=self.alpha,
                 limit=self.top_k,
+                filters=Filter.by_property("job_id").equal(self.job_id),
                 return_metadata=MetadataQuery(score=True),
                 return_properties=[
                     "text", "chunk_type", "page_id",

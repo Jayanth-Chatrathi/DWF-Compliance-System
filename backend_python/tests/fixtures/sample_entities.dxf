@@ -2515,6 +2515,24 @@ AcDbLine
  31
 0.0
   0
+POINT
+  5
+5B
+330
+52
+100
+AcDbEntity
+  8
+0
+100
+AcDbPoint
+ 10
+0.5
+ 20
+0.0
+ 30
+0.0
+  0
 ENDBLK
   5
 54

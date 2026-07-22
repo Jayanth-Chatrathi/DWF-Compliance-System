@@ -59,6 +59,85 @@ _UNIT_ASSUMPTION_WARNING = (
 
 _MAX_BLOCK_EXPANSION_DEPTH = 5
 
+# Aspose.CAD gives no reliable way to read a DWG's real $INSUNITS-equivalent (see module
+# docstring), so geometry is emitted assuming millimeters by default. When that assumption is
+# visibly wrong for a given file (e.g. relation/candidate density blows up because distance
+# thresholds like nearby_distance are being compared against coordinates actually authored in a
+# much larger unit), DWF_DWG_ASSUMED_UNIT lets a caller state the real unit so coordinates get
+# scaled to millimeters on load - a one-line, reversible override rather than guessing at
+# unrelated thresholds (nearby_distance, compliance rule widths, ...) to compensate indirectly.
+_UNIT_NAME_ENV_VAR = "DWF_DWG_ASSUMED_UNIT"
+_UNIT_NAME_TO_MM_SCALE = {
+    "mm": 1.0,
+    "millimeters": 1.0,
+    "cm": 10.0,
+    "centimeters": 10.0,
+    "m": 1000.0,
+    "meters": 1000.0,
+    "in": 25.4,
+    "inches": 25.4,
+    "ft": 304.8,
+    "feet": 304.8,
+}
+
+# Geometry dict keys that hold a single [x, y, z] point.
+_LENGTH_POINT_KEYS = {
+    "start", "end", "center", "insert", "base_point", "insert_location",
+    "defpoint", "text_midpoint",
+}
+# Geometry dict keys that hold a list of [x, y, z] points.
+_LENGTH_POINT_LIST_KEYS = {"points", "vertices", "fit_points", "control_points", "boundary_points"}
+# Geometry dict keys that hold a single scalar length (not an angle, ratio, or count).
+_LENGTH_SCALAR_KEYS = {"radius", "height", "text_height", "char_height", "width"}
+
+
+def _resolve_unit_scale_to_mm() -> "tuple[float, Optional[str]]":
+    """Read DWF_DWG_ASSUMED_UNIT, returning (scale_to_mm, warning_or_None).
+
+    Unset (default) returns (1.0, None): identical to prior behavior, geometry is left as-is
+    and treated as already-millimeters.
+    """
+    raw = os.getenv(_UNIT_NAME_ENV_VAR, "").strip().lower()
+    if not raw:
+        return 1.0, None
+    scale = _UNIT_NAME_TO_MM_SCALE.get(raw)
+    if scale is None:
+        known = ", ".join(sorted(_UNIT_NAME_TO_MM_SCALE))
+        return 1.0, f"Unrecognized {_UNIT_NAME_ENV_VAR}={raw!r} (expected one of: {known}); ignoring, still assuming millimeters."
+    return scale, None
+
+
+def _scale_point(point: Any, scale: float) -> Any:
+    if not isinstance(point, list):
+        return point
+    return [v * scale if isinstance(v, (int, float)) and not isinstance(v, bool) else v for v in point]
+
+
+def _scale_geometry(geometry: Dict[str, Any], scale: float) -> Dict[str, Any]:
+    """Scale every length-like value in a raw geometry dict by `scale`.
+
+    Applied once, after parsing/block-expansion is complete, so it covers every entity
+    uniformly (including block-expanded copies, which already hold final transformed
+    coordinates by then) without needing to touch each entity-type handler individually.
+    Angles, ratios (INSERT scale factors, ellipse axis ratio, bulges), and counts are
+    deliberately not in the scaled key sets above, since scale is a millimeter conversion
+    factor and those quantities are unit-independent.
+    """
+    if scale == 1.0 or not geometry:
+        return geometry
+    out = dict(geometry)
+    for key in _LENGTH_POINT_KEYS:
+        if key in out:
+            out[key] = _scale_point(out[key], scale)
+    for key in _LENGTH_POINT_LIST_KEYS:
+        if isinstance(out.get(key), list):
+            out[key] = [_scale_point(p, scale) for p in out[key]]
+    for key in _LENGTH_SCALAR_KEYS:
+        value = out.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            out[key] = value * scale
+    return out
+
 
 class AsposeDwgParser:
     """Aspose.CAD-backed parser matching the dxf.parser.DXFParser protocol."""
@@ -104,11 +183,23 @@ class AsposeDwgParser:
             self._emit("DWG read failed", {"error": str(exc)})
             return result
 
-        result.source_unit = "UNITLESS_ASSUMED_MM"
-        result.unit_scale_to_mm = 1.0
-        result.insunits_code = -1
-        result.warnings.append(_UNIT_ASSUMPTION_WARNING)
-        self._emit("Resolved drawing units", {"assumption": result.source_unit})
+        unit_scale, unit_override_warning = _resolve_unit_scale_to_mm()
+        if unit_override_warning:
+            result.warnings.append(unit_override_warning)
+        if unit_scale != 1.0:
+            result.source_unit = f"OVERRIDE_ASSUMED_{os.getenv(_UNIT_NAME_ENV_VAR, '').strip().upper()}"
+            result.unit_scale_to_mm = unit_scale
+            result.insunits_code = -1
+            result.warnings.append(
+                f"{_UNIT_NAME_ENV_VAR} override active: coordinates scaled x{unit_scale} to millimeters "
+                f"(assumed unit: {os.getenv(_UNIT_NAME_ENV_VAR, '').strip()})."
+            )
+        else:
+            result.source_unit = "UNITLESS_ASSUMED_MM"
+            result.unit_scale_to_mm = 1.0
+            result.insunits_code = -1
+            result.warnings.append(_UNIT_ASSUMPTION_WARNING)
+        self._emit("Resolved drawing units", {"assumption": result.source_unit, "scale_to_mm": unit_scale})
 
         self._emit("Extracting layers")
         result.layers = self._extract_layers(cad_image)
@@ -122,6 +213,14 @@ class AsposeDwgParser:
         model_entities = self._extract_entities(cad_image, result)
         result.entities.extend(model_entities)
         self._emit("Entities extracted", {"count": len(result.entities)})
+
+        if unit_scale != 1.0:
+            # Single pass over every entity (including block-expanded ones, which already hold
+            # final world-space coordinates by now) - mathematically equivalent to scaling the
+            # raw DWG coordinates from the start, since block expansion's transform is linear.
+            for normalized_entity in result.entities:
+                normalized_entity.geometry = _scale_geometry(normalized_entity.geometry, unit_scale)
+            self._emit("Applied unit scale override", {"scale_to_mm": unit_scale, "entity_count": len(result.entities)})
 
         if self._write_semantic_output:
             output_path = dwg_path.parent / self._output_filename
@@ -408,6 +507,105 @@ class AsposeDwgParser:
                 "angle": float(getattr(dim, "text_rotation_angle", 0.0) or 0.0),
             }
             return self._mk_entity(handle, NormalizedEntityType.DIMENSION, layer, geometry, common_props)
+
+        if type_name == "CadLeader":
+            from aspose.cad.fileformats.cad.cadobjects import CadLeader
+
+            leader = cast(CadLeader, entity)
+            geometry = {
+                "points": [_point_xyz(p) for p in (leader.coordinates or [])],
+                "text_height": float(getattr(leader, "text_height", 0.0) or 0.0),
+            }
+            return self._mk_entity(handle, NormalizedEntityType.LEADER, layer, geometry, common_props)
+
+        if type_name == "CadMLeader":
+            from aspose.cad.fileformats.cad.cadobjects import CadMLeader
+
+            mleader = cast(CadMLeader, entity)
+            context = getattr(mleader, "context_data", None)
+            location = getattr(context, "text_location_point", None) or getattr(context, "base_point", None)
+            geometry = {
+                "insert": _point_xyz(location),
+                "text_height": float(getattr(mleader, "text_height", 0.0) or 0.0),
+            }
+            return self._mk_entity(
+                handle,
+                NormalizedEntityType.MLEADER,
+                layer,
+                geometry,
+                common_props,
+                text_content=str(getattr(context, "default_text", "") or ""),
+            )
+
+        if type_name == "CadSolid":
+            from aspose.cad.fileformats.cad.cadobjects import CadSolid
+
+            solid = cast(CadSolid, entity)
+            geometry = {
+                "points": [
+                    _point_xyz(getattr(solid, corner, None))
+                    for corner in ("first_corner", "second_corner", "third_corner", "fourth_corner")
+                ]
+            }
+            return self._mk_entity(handle, NormalizedEntityType.SOLID, layer, geometry, common_props)
+
+        if type_name == "CadAttDef":
+            from aspose.cad.fileformats.cad.cadobjects.attentities import CadAttDef
+
+            attdef = cast(CadAttDef, entity)
+            geometry = {
+                "insert": _point_xyz(getattr(attdef, "first_alignment", None)),
+                "rotation": float(getattr(attdef, "rotation_angle", 0.0) or 0.0),
+                "height": float(getattr(attdef, "text_height", 0.0) or 0.0),
+            }
+            common_props["tag"] = str(getattr(attdef, "definition_tag_string", "") or "")
+            return self._mk_entity(
+                handle,
+                NormalizedEntityType.TEXT,
+                layer,
+                geometry,
+                common_props,
+                text_content=str(getattr(attdef, "default_string", "") or ""),
+            )
+
+        if type_name == "CadWipeout":
+            from aspose.cad.fileformats.cad.cadobjects.wipeout import CadWipeout
+
+            wipeout = cast(CadWipeout, entity)
+            # clip_boundaries are in the wipeout's local frame (insertion_point + vector_u/vector_v),
+            # not world coordinates - kept raw here rather than transformed, since wipeouts are masking
+            # regions, not building geometry that downstream wall/door/room detection consumes.
+            geometry = {
+                "insert": _point_xyz(getattr(wipeout, "insertion_point", None)),
+                "boundary_points": [_point_xyz(p) for p in (wipeout.clip_boundaries or [])],
+            }
+            common_props["raw_type"] = type_name
+            return self._mk_entity(handle, NormalizedEntityType.UNKNOWN, layer, geometry, common_props)
+
+        if type_name == "CadViewport":
+            from aspose.cad.fileformats.cad.cadobjects import CadViewport
+
+            viewport = cast(CadViewport, entity)
+            geometry = {
+                "center": _point_xyz(getattr(viewport, "center_point", None)),
+                "width": float(getattr(viewport, "width", 0.0) or 0.0),
+                "height": float(getattr(viewport, "height", 0.0) or 0.0),
+            }
+            common_props["raw_type"] = type_name
+            return self._mk_entity(handle, NormalizedEntityType.UNKNOWN, layer, geometry, common_props)
+
+        if type_name == "CadOle2Frame":
+            from aspose.cad.fileformats.cad.cadobjects import CadOle2Frame
+
+            ole = cast(CadOle2Frame, entity)
+            geometry = {
+                "points": [
+                    _point_xyz(getattr(ole, corner, None))
+                    for corner in ("upper_left_corner", "upper_right_corner", "lower_right_corner", "lower_left_corner")
+                ]
+            }
+            common_props["raw_type"] = type_name
+            return self._mk_entity(handle, NormalizedEntityType.UNKNOWN, layer, geometry, common_props)
 
         return None
 

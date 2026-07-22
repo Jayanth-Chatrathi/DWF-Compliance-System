@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from progress import Heartbeat
+from spatial.bounds import Bounds
+from spatial.index import SpatialIndex
+
+ProgressCallback = Callable[[Dict[str, Any]], None]
 
 
 def detect_rooms(wall_graph: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, List[List[float]]]]:
@@ -57,26 +63,52 @@ def detect_openings(
     entities: Sequence[Dict[str, Any]],
     wall_segments: Sequence[Dict[str, Any]],
     threshold: float = 500.0,
+    progress_callback: Optional[ProgressCallback] = None,
 ) -> List[Dict[str, Any]]:
+    """For every door/window, find its nearest wall segment within `threshold`.
+
+    Candidate walls are pre-filtered through a SpatialIndex query bounded to
+    `threshold` around each door/window's center, instead of the previous
+    O(doors_and_windows * wall_segments) full scan. This is exact, not
+    approximate: a segment's own bounding box always sits at or nearer to the
+    query point than the segment itself does (the bbox contains the segment),
+    so distance-to-bbox <= distance-to-segment - any wall within `threshold`
+    of the true segment is therefore guaranteed to also be within `threshold`
+    of its bbox and show up in the candidate set.
+    """
     openings: List[Dict[str, Any]] = []
 
-    for entity in entities:
-        category = _entity_category(entity)
-        if category not in {"door", "window"}:
-            continue
+    wall_index = SpatialIndex(cell_size=max(16.0, threshold / 2.0))
+    wall_by_id: Dict[str, Dict[str, Any]] = {}
+    for idx, wall in enumerate(wall_segments):
+        key = str(idx)
+        wall_by_id[key] = wall
+        start = wall["start"]
+        end = wall["end"]
+        wall_index.insert(
+            key,
+            Bounds(min(start[0], end[0]), min(start[1], end[1]), max(start[0], end[0]), max(start[1], end[1])),
+        )
 
+    candidates = [e for e in entities if _entity_category(e) in {"door", "window"}]
+    heartbeat = Heartbeat(total=len(candidates), callback=progress_callback, label="opening_detection")
+    for entity in candidates:
+        category = _entity_category(entity)
         center = _entity_center(entity)
         if center is None:
+            heartbeat.tick()
             continue
 
         best_wall = None
         best_distance = float("inf")
-        for wall in wall_segments:
+        for key in wall_index.within_radius(center, threshold):
+            wall = wall_by_id[key]
             d = _point_to_segment_distance(center, tuple(wall["start"]), tuple(wall["end"]))
             if d < best_distance:
                 best_distance = d
                 best_wall = wall
 
+        heartbeat.tick()
         if best_wall is None or best_distance > threshold:
             continue
 
@@ -89,6 +121,7 @@ def detect_openings(
                 "page_id": entity.get("page_id") or entity.get("source", {}).get("source_page"),
             }
         )
+    heartbeat.finish()
 
     openings.sort(key=lambda item: (item["type"], item["entity_id"], item["wall_id"]))
     return openings
@@ -98,14 +131,38 @@ def detect_spatial_containment(
     rooms: Sequence[Dict[str, Any]],
     room_polygons: Dict[str, List[List[float]]],
     entities: Sequence[Dict[str, Any]],
+    progress_callback: Optional[ProgressCallback] = None,
 ) -> List[Dict[str, Any]]:
+    """For every room, find which door/window/furniture/symbol entities it contains.
+
+    Entity centers are indexed once; each room only queries entities whose
+    center falls inside the room's own bounding box (a necessary condition
+    for point-in-polygon) instead of the previous O(rooms * all_entities)
+    full scan against every entity in the drawing. The exact point-in-polygon
+    test still runs on that narrowed candidate set, so results are identical.
+    """
     containment: List[Dict[str, Any]] = []
 
-    for room in rooms:
-        room_id = room["id"]
-        polygon = room_polygons.get(room_id) or []
-        if len(polygon) < 3:
+    entity_index = SpatialIndex(cell_size=256.0)
+    entity_by_id: Dict[str, Dict[str, Any]] = {}
+    for entity in entities:
+        entity_id = str(entity.get("id") or entity.get("entity_id") or "")
+        if not entity_id:
             continue
+        center = _entity_center(entity)
+        if center is None:
+            continue
+        entity_by_id[entity_id] = entity
+        entity_index.insert(entity_id, Bounds(center[0], center[1], center[0], center[1]))
+
+    rooms_with_polygons = [r for r in rooms if len(room_polygons.get(r["id"]) or []) >= 3]
+    heartbeat = Heartbeat(total=len(rooms_with_polygons), callback=progress_callback, label="spatial_containment")
+    for room in rooms_with_polygons:
+        room_id = room["id"]
+        polygon = room_polygons[room_id]
+        xs = [p[0] for p in polygon]
+        ys = [p[1] for p in polygon]
+        room_bounds = Bounds(min(xs), min(ys), max(xs), max(ys))
 
         contained = {
             "doors": [],
@@ -114,11 +171,8 @@ def detect_spatial_containment(
             "symbols": [],
         }
 
-        for entity in entities:
-            entity_id = str(entity.get("id") or entity.get("entity_id") or "")
-            if not entity_id:
-                continue
-
+        for entity_id in entity_index.intersects(room_bounds):
+            entity = entity_by_id[entity_id]
             center = _entity_center(entity)
             if center is None or not _point_in_polygon(center, polygon):
                 continue
@@ -139,6 +193,8 @@ def detect_spatial_containment(
                 "contains": {k: sorted(v) for k, v in contained.items()},
             }
         )
+        heartbeat.tick()
+    heartbeat.finish()
 
     containment.sort(key=lambda item: item["room_id"])
     return containment

@@ -38,8 +38,19 @@ class RelationEngine:
         self.angular_tolerance_deg = angular_tolerance_deg
         self.nearby_distance = nearby_distance
         self.spatial_index_backend = spatial_index_backend
+        # Cross-call pair/edge cache, only ever populated in incremental mode (see
+        # _incremental below) - within a single call it's unnecessary, since entities
+        # are visited in sorted order (cand_id <= entity_id skipped below), which
+        # already guarantees every pair - and therefore every edge - is evaluated at
+        # most once per call regardless. It only earns its keep across repeated
+        # build_graph(..., existing_graph=...) calls on the same engine instance,
+        # to skip re-evaluating pairs already covered by a prior call. Left inactive
+        # (the common case: a fresh engine, one-shot call, no existing_graph), these
+        # never grow, which matters because a single drawing-scale call can produce
+        # tens of millions of pairs/edges - paying cache overhead for that when
+        # nothing will ever reuse it was enough to exhaust memory in practice.
+        self._incremental = False
         self._pair_cache: Set[Tuple[str, str]] = set()
-        self._edge_cache: Set[Tuple[str, str, str]] = set()
 
     def build_graph(self, entities: Iterable[Dict[str, Any]], existing_graph: RelationGraph | None = None) -> Tuple[RelationGraph, Dict[str, Any]]:
         return self.build_graph_with_progress(entities, existing_graph=existing_graph, progress_callback=None)
@@ -52,7 +63,7 @@ class RelationEngine:
     ) -> Tuple[RelationGraph, Dict[str, Any]]:
         graph = existing_graph or RelationGraph()
         if existing_graph is not None:
-            self._edge_cache.update(existing_graph.edge_keys_snapshot())
+            self._incremental = True
         started = time.perf_counter()
 
         entity_map: Dict[str, Dict[str, Any]] = {}
@@ -104,11 +115,12 @@ class RelationEngine:
                     continue
                 if cand_id <= entity_id:
                     continue
-                pair = (entity_id, cand_id)
                 candidate_pairs += 1
-                if pair in self._pair_cache:
-                    continue
-                self._pair_cache.add(pair)
+                if self._incremental:
+                    pair = (entity_id, cand_id)
+                    if pair in self._pair_cache:
+                        continue
+                    self._pair_cache.add(pair)
                 evaluated_pairs += 1
 
                 a = entity_map[entity_id]
@@ -202,10 +214,7 @@ class RelationEngine:
         def _add_relation(rel_type: str, matched: bool, confidence: float, evidence: List[str]) -> None:
             if not matched:
                 return
-            key = self._edge_key(a_id, b_id, rel_type)
-            if key in self._edge_cache:
-                return
-            if graph.add_edge(
+            graph.add_edge(
                 RelationEdge(
                     entity_a=a_id,
                     entity_b=b_id,
@@ -213,8 +222,7 @@ class RelationEngine:
                     confidence=confidence,
                     evidence=list(evidence),
                 )
-            ):
-                self._edge_cache.add(key)
+            )
 
         # CONNECTED
         comparisons += 1
@@ -242,7 +250,7 @@ class RelationEngine:
         # NEAR
         comparisons += 1
         if has_a_centroid and has_b_centroid:
-            matched, confidence, evidence = evaluate_near(a, b, self.nearby_distance)
+            matched, confidence, evidence = evaluate_near(a, b, self.nearby_distance, a_bounds, b_bounds)
             _add_relation("NEAR", matched, confidence, evidence)
 
         # OVERLAPS
@@ -252,41 +260,28 @@ class RelationEngine:
 
         # Directional CONTAINS relation.
         if a_bounds.contains(b_bounds):
-            key = self._edge_key(a_id, b_id, "CONTAINS")
             comparisons += 1
-            if key not in self._edge_cache and not graph.has_edge(a_id, b_id, "CONTAINS"):
-                self._edge_cache.add(key)
-                graph.add_edge(
-                    RelationEdge(
-                        entity_a=a_id,
-                        entity_b=b_id,
-                        relation_type="CONTAINS",
-                        confidence=0.85,
-                        evidence=["bounding_box_contains"],
-                    )
+            graph.add_edge(
+                RelationEdge(
+                    entity_a=a_id,
+                    entity_b=b_id,
+                    relation_type="CONTAINS",
+                    confidence=0.85,
+                    evidence=["bounding_box_contains"],
                 )
+            )
         elif b_bounds.contains(a_bounds):
-            key = self._edge_key(b_id, a_id, "CONTAINS")
             comparisons += 1
-            if key not in self._edge_cache and not graph.has_edge(b_id, a_id, "CONTAINS"):
-                self._edge_cache.add(key)
-                graph.add_edge(
-                    RelationEdge(
-                        entity_a=b_id,
-                        entity_b=a_id,
-                        relation_type="CONTAINS",
-                        confidence=0.85,
-                        evidence=["bounding_box_contains"],
-                    )
+            graph.add_edge(
+                RelationEdge(
+                    entity_a=b_id,
+                    entity_b=a_id,
+                    relation_type="CONTAINS",
+                    confidence=0.85,
+                    evidence=["bounding_box_contains"],
                 )
+            )
         else:
             comparisons += 1
 
         return comparisons
-
-    def _edge_key(self, a_id: str, b_id: str, rel_type: str) -> Tuple[str, str, str]:
-        rel = rel_type.upper()
-        if rel == "CONTAINS":
-            return (a_id, b_id, rel)
-        a, b = (a_id, b_id) if a_id <= b_id else (b_id, a_id)
-        return (a, b, rel)

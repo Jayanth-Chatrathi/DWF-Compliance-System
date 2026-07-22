@@ -82,7 +82,22 @@ def evaluate_perpendicular(a: Dict[str, Any], b: Dict[str, Any], angular_toleran
     return (False, 0.0, [])
 
 
-def evaluate_near(a: Dict[str, Any], b: Dict[str, Any], nearby_distance: float) -> Tuple[bool, float, List[str]]:
+def evaluate_near(
+    a: Dict[str, Any],
+    b: Dict[str, Any],
+    nearby_distance: float,
+    a_bounds: Bounds | None = None,
+    b_bounds: Bounds | None = None,
+) -> Tuple[bool, float, List[str]]:
+    if a_bounds is not None and b_bounds is not None:
+        # Bounding-box gap is a proven lower bound on true shape distance (see
+        # Bounds.distance_to), so if it already exceeds the search radius plus
+        # both entities' radii, the exact segment-to-segment math below (which
+        # is O(segments_a * segments_b) for POLYLINE/SPLINE) is guaranteed to
+        # also exceed it - skip it without changing the True/False outcome.
+        bbox_gap = a_bounds.distance_to(b_bounds)
+        if bbox_gap > nearby_distance + _entity_radius(a) + _entity_radius(b):
+            return (False, 0.0, [])
     d = _min_shape_distance(a, b)
     evidence_tag = "shape_distance"
     if d is None:
