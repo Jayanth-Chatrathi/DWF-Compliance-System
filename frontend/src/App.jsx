@@ -357,7 +357,7 @@ function App() {
     return (
       <div className="layout layout-single">
         <div className="reveal-card" style={{ "--delay": "0ms" }}>
-          <JsonViewer results={results} />
+          <JsonViewer results={results} jobId={jobId} />
         </div>
       </div>
     );

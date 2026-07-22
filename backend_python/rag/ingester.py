@@ -26,6 +26,7 @@ class RAGIngester:
         store = WeaviateStore(self.job_id)
         with get_client() as client:
             store.create_collection(client)
+            store.delete_job_chunks(client)  # clear any prior ingestion for this job_id
             count = store.insert(client, chunks, vectors)
 
         return count

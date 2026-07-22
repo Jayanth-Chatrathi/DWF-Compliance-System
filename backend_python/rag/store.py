@@ -1,4 +1,11 @@
-"""Weaviate Cloud vector store — one collection per job."""
+"""Weaviate Cloud vector store — one shared collection, partitioned by job_id.
+
+Originally this created one collection per job (`Dwf{job_id}`), but Weaviate
+Cloud's free Sandbox tier caps an instance at 1 collection total, so the
+second job ever processed failed ingestion with USAGE_LIMIT_EXCEEDED. All
+jobs now share a single collection and are isolated via a `job_id` property
+filter at query/delete time instead of at the schema level.
+"""
 
 from __future__ import annotations
 
@@ -8,13 +15,11 @@ from typing import List
 import weaviate
 from weaviate.auth import AuthApiKey
 from weaviate.classes.config import Configure, DataType, Property
+from weaviate.classes.query import Filter
 
 from .chunker import Chunk
 
-
-def _collection_name(job_id: str) -> str:
-    # Weaviate requires PascalCase (must start with uppercase letter)
-    return f"Dwf{job_id}"
+COLLECTION_NAME = "DwfChunks"
 
 
 def get_client() -> weaviate.WeaviateClient:
@@ -37,16 +42,24 @@ class WeaviateStore:
 
     def __init__(self, job_id: str) -> None:
         self.job_id = job_id
-        self._name = _collection_name(job_id)
+        self._name = COLLECTION_NAME
 
     def create_collection(self, client: weaviate.WeaviateClient) -> None:
-        """Create collection, wiping any existing one for this job first."""
+        """Create the shared collection if it doesn't already exist."""
         if client.collections.exists(self._name):
-            client.collections.delete(self._name)
+            return
         client.collections.create(
             name=self._name,
             vectorizer_config=Configure.Vectorizer.none(),
             properties=self._PROPERTIES,
+        )
+
+    def delete_job_chunks(self, client: weaviate.WeaviateClient) -> None:
+        """Remove any previously-ingested chunks for this job (re-ingestion)."""
+        if not client.collections.exists(self._name):
+            return
+        client.collections.get(self._name).data.delete_many(
+            where=Filter.by_property("job_id").equal(self.job_id)
         )
 
     def insert(
@@ -68,9 +81,8 @@ class WeaviateStore:
     def count(self, client: weaviate.WeaviateClient) -> int:
         if not client.collections.exists(self._name):
             return 0
-        agg = client.collections.get(self._name).aggregate.over_all(total_count=True)
+        agg = client.collections.get(self._name).aggregate.over_all(
+            total_count=True,
+            filters=Filter.by_property("job_id").equal(self.job_id),
+        )
         return agg.total_count or 0
-
-    def delete_collection(self, client: weaviate.WeaviateClient) -> None:
-        if client.collections.exists(self._name):
-            client.collections.delete(self._name)
