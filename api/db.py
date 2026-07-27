@@ -36,7 +36,7 @@ def upsert_job(
     client = _get_client()
     if client is None:
         return
-    client.table("jobs").upsert(
+    client.table("dwf_jobs").upsert(
         {
             "job_id": job_id,
             "user_id": user_id,
@@ -53,7 +53,7 @@ def list_jobs(user_id: str) -> list[dict[str, Any]]:
     if client is None:
         return []
     resp = (
-        client.table("jobs")
+        client.table("dwf_jobs")
         .select("job_id,filename,status,created_at,compliance_report")
         .eq("user_id", user_id)
         .order("created_at", desc=True)
@@ -67,7 +67,7 @@ def get_compliance_report(job_id: str, user_id: str) -> dict[str, Any] | None:
     if client is None:
         return None
     resp = (
-        client.table("jobs")
+        client.table("dwf_jobs")
         .select("compliance_report")
         .eq("job_id", job_id)
         .eq("user_id", user_id)
@@ -83,7 +83,7 @@ def append_chat_message(job_id: str, user_id: str, role: str, content: str) -> N
     client = _get_client()
     if client is None:
         return
-    client.table("chat_messages").insert(
+    client.table("dwf_chat_messages").insert(
         {"job_id": job_id, "user_id": user_id, "role": role, "content": content}
     ).execute()
 
@@ -93,7 +93,7 @@ def get_chat_history(job_id: str, user_id: str) -> list[dict[str, Any]]:
     if client is None:
         return []
     resp = (
-        client.table("chat_messages")
+        client.table("dwf_chat_messages")
         .select("role,content,created_at")
         .eq("job_id", job_id)
         .eq("user_id", user_id)
