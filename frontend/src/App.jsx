@@ -620,10 +620,6 @@ function App() {
     return (
       <main className="landing-screen reveal-card" style={{ "--delay": "0ms" }}>
         <section className="landing-full">
-          <p className="landing-kicker">
-            <span className="kicker-dot" />
-            Axiom — CAD Compliance Platform
-          </p>
           <h2 className="welcome-dynamic" aria-live="polite">{welcomeText}</h2>
           <p className="landing-subtitle">Automated CAD compliance at your fingertips. Upload a DWG, extract entities, query your design.</p>
           <div className="landing-actions">

@@ -144,9 +144,8 @@ body {
   46%, 100% { opacity: 0; }
 }
 
-@keyframes progressShimmer {
-  0%   { background-position: -200% center; }
-  100% { background-position: 200% center; }
+@keyframes progressShimmerSweep {
+  to { transform: translateX(320%); }
 }
 
 @keyframes pulseDot {
@@ -282,40 +281,19 @@ body {
   min-height: min(92dvh, 960px);
 }
 
-.landing-kicker {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 18px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-hover);
-  background: var(--surface);
-  backdrop-filter: blur(16px);
-  color: var(--primary);
-  font-size: 0.71rem;
-  font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  margin: 0;
-  animation: popIn 600ms var(--spring) both;
-  box-shadow: var(--shadow);
-}
-
-.kicker-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ok);
-  animation: glowPulse 2s ease-in-out infinite;
-  box-shadow: 0 0 0 3px rgba(5,150,105,0.2);
-  flex-shrink: 0;
-}
-
 .welcome-dynamic {
   margin: 0;
   font-size: clamp(3rem, 10vw, 9rem);
   font-weight: 700;
-  line-height: 0.94;
+  /*
+   * >=1, not the tighter 0.94 this used to be: the rotating greeting includes
+   * "Bonjour", whose descender ("j") got clipped at the bottom of the line box
+   * once line-height dropped below 1 - the gradient background-clip:text
+   * effect has no overflow slack to fall back on the way normal painted text
+   * would. 1.02 keeps the same tight display-headline look for every other
+   * greeting while leaving enough room for descenders.
+   */
+  line-height: 1.02;
   letter-spacing: -0.04em;
   background: linear-gradient(120deg, var(--primary-dark) 0%, var(--primary) 35%, var(--primary-light) 60%, #c084fc 85%, #f472b6 100%);
   background-size: 300% 100%;
@@ -1329,13 +1307,32 @@ body {
 :root[data-theme="dark"] .progress-track { background: rgba(255,255,255,0.06); }
 
 .progress-fill {
+  position: relative;
   height: 100%;
   border-radius: var(--radius-full);
   background: linear-gradient(90deg, var(--primary-dark), var(--primary), var(--primary-light), #c084fc, var(--primary-dark));
-  background-size: 300% 100%;
   transition: width 450ms var(--easing);
-  animation: progressShimmer 2s linear infinite;
   box-shadow: 0 0 12px var(--primary-glow);
+  /* Clips the sweeping highlight below to the bar's own rounded shape. */
+  overflow: hidden;
+}
+
+/*
+ * Shimmer as a translateX sweep on a separate layer, not a background-position
+ * animation on the fill itself: background-position isn't a composited
+ * property, so animating it forces a full repaint of the (blurred, glowing)
+ * bar every frame - the same class of NVIDIA compositor flicker already fixed
+ * on the ambient background and the welcome-page caret. A transform-only
+ * animation stays on the compositor thread with no repaint.
+ */
+.progress-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 50%;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.5), transparent);
+  transform: translateX(-220%);
+  animation: progressShimmerSweep 2s linear infinite;
 }
 
 .eta-box {
