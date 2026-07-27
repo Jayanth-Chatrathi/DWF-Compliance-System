@@ -165,6 +165,7 @@ function App() {
   const [selectedScanId, setSelectedScanId] = useState(null);
   const [theme, setTheme]                   = useState("dark");
   const [welcomeText, setWelcomeText]       = useState(`${GREETINGS[0]} User`);
+  const [caretVisible, setCaretVisible]     = useState(true);
   const [selectedFile, setSelectedFile]     = useState(null);
   const [jobId, setJobId]                   = useState("");
   const [statusData, setStatusData]         = useState({ status: "idle", progress: 0, stage: "Uploading", errors: [] });
@@ -299,6 +300,15 @@ function App() {
 
     return () => window.clearInterval(tick);
   }, [firstName]);
+
+  // The caret used to be a pure-CSS ::after animation, but on some GPUs that
+  // ran alongside the gradient-clipped headline text caused rapid, erratic
+  // flicker (compositor tile-invalidation). Driving the blink from a fixed
+  // 0.5s JS interval instead gives it a steady, predictable refresh rate.
+  useEffect(() => {
+    const blink = window.setInterval(() => setCaretVisible((v) => !v), 500);
+    return () => window.clearInterval(blink);
+  }, []);
 
   async function uploadFile(file) {
     const form = new FormData();
@@ -620,7 +630,10 @@ function App() {
           {theme === "dark" ? <IconMoon /> : <IconSun />}
         </button>
         <section className="landing-full">
-          <h2 className="welcome-dynamic" aria-live="polite">{welcomeText}</h2>
+          <h2 className="welcome-dynamic" aria-live="polite">
+            {welcomeText}
+            <span className="welcome-caret" style={{ opacity: caretVisible ? 1 : 0 }}>|</span>
+          </h2>
           <p className="landing-subtitle">Automated CAD compliance at your fingertips. Upload a DWG, extract entities, query your design.</p>
           <div className="landing-actions">
             <button

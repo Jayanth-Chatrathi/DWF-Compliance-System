@@ -139,11 +139,6 @@ body {
   to   { opacity: 1; }
 }
 
-@keyframes caretBlink {
-  0%, 45%  { opacity: 1; }
-  46%, 100% { opacity: 0; }
-}
-
 @keyframes progressShimmerSweep {
   to { transform: translateX(320%); }
 }
@@ -376,16 +371,15 @@ body {
   text-shadow: 0 4px 28px rgba(0,0,0,0.5), 0 1px 4px rgba(0,0,0,0.55);
 }
 
-.welcome-dynamic::after {
-  content: "|";
+.welcome-caret {
   color: #fff;
-  animation: caretBlink 1s steps(1) infinite;
   font-weight: 300;
   /*
-   * No forced layer promotion here (no will-change/backface-visibility/
-   * translateZ(0)) — that combination next to the animated gradient-clipped
-   * headline text is the same NVIDIA compositor tile-invalidation trigger
-   * fixed on the ambient background; a plain opacity blink doesn't need it.
+   * Blink state is driven by a fixed 0.5s JS interval (see App.jsx), not a
+   * CSS animation - a pure-CSS ::after blink next to the animated
+   * gradient-clipped headline text triggered rapid, erratic flicker on some
+   * GPUs (compositor tile-invalidation). A plain opacity toggle from React
+   * state has a steady, predictable refresh rate instead.
    */
 }
 
