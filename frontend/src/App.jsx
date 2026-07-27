@@ -160,6 +160,7 @@ function App() {
   const [session, setSession]               = useState(null);
   const [isRecovery, setIsRecovery]         = useState(false);
   const [authLoading, setAuthLoading]       = useState(true);
+  const [authIntent, setAuthIntent]         = useState(false);
 
   const [menuOpen, setMenuOpen]             = useState(false);
   const [ragStatus, setRagStatus]           = useState({ status: "not_started", chunk_count: 0 });
@@ -200,6 +201,17 @@ function App() {
   }, [chatHistory, chatLoading]);
 
   useEffect(() => { setMenuOpen(false); }, [activePage]);
+
+  // Coming from the welcome page's "Start a Scan" button while signed out:
+  // once sign-in/sign-up completes, continue straight to the dashboard
+  // instead of leaving the user stuck on the auth form.
+  useEffect(() => {
+    if (session && authIntent) {
+      setAuthIntent(false);
+      setShowBootLanding(false);
+      setActivePage(PAGES.HOME);
+    }
+  }, [session, authIntent]);
 
   useEffect(() => {
     if (!jobId || activePage !== PAGES.CHAT) {
@@ -617,16 +629,16 @@ function App() {
             <button
               type="button"
               className="btn btn-primary btn-lg"
-              onClick={() => { setShowBootLanding(false); setActivePage(PAGES.HOME); }}
+              onClick={() => {
+                if (session) {
+                  setShowBootLanding(false);
+                  setActivePage(PAGES.HOME);
+                } else {
+                  setAuthIntent(true);
+                }
+              }}
             >
               Start a Scan
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-lg"
-              onClick={() => { setShowBootLanding(false); setActivePage(PAGES.PROFILE); }}
-            >
-              Update Profile
             </button>
           </div>
         </section>
@@ -644,6 +656,24 @@ function App() {
 
   if (authLoading) {
     return <div className="app-shell">Loading...</div>;
+  }
+
+  // The welcome page is public and always shown first, regardless of auth
+  // state — "Start a Scan" is the single entry point that then branches to
+  // sign-in/sign-up (authIntent) or straight to the dashboard.
+  if (showBootLanding && !authIntent) {
+    return (
+      <div className="app-shell landing-shell">
+        <div className="ambient-bg" aria-hidden="true">
+          <div className="blob blob-a" />
+          <div className="blob blob-b" />
+          <div className="blob blob-c" />
+          <div className="blob blob-d" />
+          <div className="grid-overlay" />
+        </div>
+        {renderLandingPage()}
+      </div>
+    );
   }
 
   if (!session) {
@@ -668,22 +698,6 @@ function App() {
           <div className="grid-overlay" />
         </div>
         <ResetPasswordForm onDone={() => setIsRecovery(false)} />
-      </div>
-    );
-  }
-
-  /* ── Landing Shell ── */
-  if (showBootLanding) {
-    return (
-      <div className="app-shell landing-shell">
-        <div className="ambient-bg" aria-hidden="true">
-          <div className="blob blob-a" />
-          <div className="blob blob-b" />
-          <div className="blob blob-c" />
-          <div className="blob blob-d" />
-          <div className="grid-overlay" />
-        </div>
-        {renderLandingPage()}
       </div>
     );
   }
