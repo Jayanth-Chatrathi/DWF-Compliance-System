@@ -58,7 +58,16 @@ function ScanDetail({ jobId, onBack }) {
         setFiles({ loading: false, error: null, items });
       })
       .catch((err) => {
-        if (!cancelled) setFiles({ loading: false, error: err?.response?.data?.detail || "Failed to load file list.", items: [] });
+        if (cancelled) return;
+        // Raw artifacts are temporary scratch space (see data/jobs/ TTL sweep) -
+        // a 404 here almost always means they've already been cleaned up, not
+        // an actual error, so don't alarm the user about it.
+        const status = err?.response?.status;
+        const message =
+          status === 404
+            ? "These files were temporary and have already been deleted. The compliance report on the left is still available."
+            : err?.response?.data?.detail || "Failed to load file list.";
+        setFiles({ loading: false, error: message, items: [] });
       });
 
     return () => { cancelled = true; };
@@ -105,6 +114,13 @@ function ScanDetail({ jobId, onBack }) {
 
         <section>
           <h3 style={{ margin: "0 0 10px", fontSize: "0.9rem" }}>Files</h3>
+          {!files.loading && !files.error && files.items.length > 0 && (
+            <p className="muted" style={{ fontSize: "0.78rem", marginBottom: "10px" }}>
+              These raw extraction files are temporary and will be deleted after this
+              session expires. Download anything you need now — only the compliance
+              report itself is kept long-term.
+            </p>
+          )}
           {files.loading ? (
             <p className="muted" style={{ fontSize: "0.82rem" }}>Loading files...</p>
           ) : files.error ? (

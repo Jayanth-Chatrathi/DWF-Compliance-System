@@ -253,6 +253,24 @@ function App() {
     return () => { if (ragPollRef.current) { clearInterval(ragPollRef.current); ragPollRef.current = null; } };
   }, [jobId, activePage]);
 
+  // Rehydrate any persisted chat turns for this job (see api/db.py chat_messages)
+  // so reopening the Chat tab doesn't start from an empty conversation.
+  useEffect(() => {
+    if (!jobId || activePage !== PAGES.CHAT) return;
+    let cancelled = false;
+    api
+      .get(`/chat/${jobId}/history`)
+      .then(({ data }) => {
+        if (cancelled) return;
+        const messages = data?.messages || [];
+        if (messages.length > 0) {
+          setChatHistory(messages.map((m) => ({ role: m.role, content: m.content, sources: [] })));
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [jobId, activePage]);
+
   useEffect(() => {
     const saved = window.localStorage.getItem("dwf_ui_theme");
     if (saved === "light" || saved === "dark") {
