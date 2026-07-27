@@ -1,0 +1,20 @@
+{
+  "image_sha256": "4f6ce9dab3a5b6afb93cc9e1ecacf31e0e07ff0cd950e08683d6faf526535cfc",
+  "kind": "plot_certificate",
+  "language": "ar",
+  "extracted_at": "2026-07-23",
+  "source_note": "Government of Sharjah, Department of Town Planning & Survey - plot/survey certificate. Seeded from a vision-model reading of the certificate raster; replace with a live backend to regenerate.",
+  "fields": {
+    "plot_no": "9903",
+    "survey_no": "86/7971",
+    "zone": "مزيرعة / ضاحية الرحمانية (Muzeira'a / Al Rahmaniya)",
+    "area_sqm": 645.0,
+    "dimensions_m": {"front": 30.0, "side": 21.5},
+    "owner": "Fatima Abdulrahman Abdullah Al Hajri (فاطمة عبدالرحمن عبدالله الهاجري)",
+    "road_width_m": 30.0,
+    "commercial_corridor_width_m": 3.0,
+    "scale": "1/700",
+    "issued_date": "2026-02-19",
+    "reference": "2032026000343161"
+  }
+}

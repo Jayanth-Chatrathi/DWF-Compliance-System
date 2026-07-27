@@ -15,6 +15,13 @@ aspose-cad>=26.6
 ezdxf>=1.4.4
 rtree>=1.3
 
+# CloudConvert -> LangGraph compliance flow (backend_python/flow/)
+langgraph>=1.0
+reportlab>=4.0
+requests>=2.31
+pillow>=10.0        # Gemini backend: normalize certificate rasters to PNG
+# Gemini (Google AI Studio) guideline OCR uses the REST API via requests — no extra SDK needed.
+
 # RAG system
 weaviate-client>=4.0.0
 openai>=1.30.0

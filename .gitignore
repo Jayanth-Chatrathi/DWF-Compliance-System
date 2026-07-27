@@ -1,5 +1,7 @@
 .env
 !.env.example
+cloudconvertapi.txt
+googleapi.txt
 CLOUDCONVERT_API_KEY
 CLOUDCONVERT_ENDPOINT
 
@@ -47,6 +49,7 @@ dwf_extractor_cpp/cmake_build_debug/
 # Runtime/output artifacts
 output/
 data/jobs/
+data/cc_cache/
 *.log
 logs/
 

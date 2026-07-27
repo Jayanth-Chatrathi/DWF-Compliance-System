@@ -1,0 +1,34 @@
+{
+  "image_sha256": "da63edd4d87b8f38b741eaef1393e61ce3e24eb43dfe9b960dd57f8f937ba220",
+  "kind": "planning_conditions",
+  "language": "ar",
+  "extracted_at": "2026-07-23",
+  "source_note": "Government of Sharjah, Department of Town Planning & Survey - Planning Conditions for the Plot (شروط التخطيط للقطعة). Seeded from a vision-model reading of the certificate raster; replace with a live backend to regenerate.",
+  "fields": {
+    "plot_no": "9903",
+    "zone": "مزيرعة (Muzeira'a)",
+    "permitted_use": ["commercial", "office", "residential"],
+    "permitted_use_text": "تجاري / مكاتب / سكني (Commercial / Offices / Residential)",
+    "permitted_floors": ["ground", "mezzanine", "first"],
+    "height_code": "G+M+1",
+    "setback_side_m": 3.0,
+    "setback_rear_m": 3.0,
+    "setback_front_note": "Aesthetic projection or canopies per the approved manual (بروز جمالي أو مظلات وفق الكتيب المعتمد)",
+    "parking_mandatory": false,
+    "parking_note": "Parking not mandatory, provided there are no studio units (المواقف غير إلزامية بدون استوديوهات)",
+    "mezzanine_residential_allowed": false,
+    "mezzanine_uses": ["commercial", "office"],
+    "conditions": [
+      "Submit a preliminary design study per the approved area-requirements manual (QR code attached).",
+      "Finishing category per the approved requirements manual.",
+      "Commercial shops permitted facing the commercial corridor.",
+      "Attached (party wall) on the neighbouring-plot side as shown in the drawing.",
+      "Ground- and first-floor window heights of the attached building must match in height, colour and architectural style.",
+      "Coordinate with the neighbour before commencing design.",
+      "Mezzanine permitted with: (1) full or partial separation with a private entrance; (2) commercial and office use only - residential NOT permitted; (3) voids may be created in the mezzanine and converted to the middle."
+    ],
+    "validity_months": 6,
+    "issued_date": "2026-03-26",
+    "reference": "1022026000509778"
+  }
+}
