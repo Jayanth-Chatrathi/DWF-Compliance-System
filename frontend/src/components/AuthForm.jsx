@@ -1,10 +1,31 @@
 import { useState } from "react";
 import { supabase } from "../supabaseClient";
 
+// Client-side checklist for immediate feedback. The authoritative enforcement
+// still has to live in Supabase's own project settings (Authentication > Sign In /
+// Providers > Password Requirements in the dashboard) since Supabase Auth issues
+// the account directly - our own backend never sees the password, so it cannot
+// enforce anything server-side. Keep this list in sync with whatever is
+// configured there.
+const PASSWORD_RULES = [
+  { key: "length", label: "At least 8 characters", test: (pw) => pw.length >= 8 },
+  { key: "upper",  label: "One uppercase letter",   test: (pw) => /[A-Z]/.test(pw) },
+  { key: "lower",  label: "One lowercase letter",   test: (pw) => /[a-z]/.test(pw) },
+  { key: "number", label: "One number",             test: (pw) => /[0-9]/.test(pw) },
+  { key: "symbol", label: "One symbol (!@#$%...)",  test: (pw) => /[^A-Za-z0-9]/.test(pw) },
+];
+
+function passwordMeetsAllRules(password) {
+  return PASSWORD_RULES.every((rule) => rule.test(password));
+}
+
 function AuthForm() {
   const [mode, setMode] = useState("sign_in"); // "sign_in" | "sign_up"
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
@@ -19,10 +40,36 @@ function AuthForm() {
     e.preventDefault();
     setError("");
     setNotice("");
+
+    if (mode === "sign_up") {
+      if (!firstName.trim()) {
+        setError("First name is required.");
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError("Passwords do not match.");
+        return;
+      }
+      if (!passwordMeetsAllRules(password)) {
+        setError("Password does not meet all requirements below.");
+        return;
+      }
+    }
+
     setLoading(true);
 
     if (mode === "sign_up") {
-      const { data, error } = await supabase.auth.signUp({ email, password });
+      const { data, error } = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          data: {
+            first_name: firstName.trim(),
+            last_name: lastName.trim(),
+            full_name: [firstName.trim(), lastName.trim()].filter(Boolean).join(" "),
+          },
+        },
+      });
       setLoading(false);
       if (error) {
         setError(error.message);
@@ -64,6 +111,36 @@ function AuthForm() {
       </div>
 
       <form onSubmit={handleSubmit} className="auth-form">
+        {mode === "sign_up" && (
+          <div className="auth-name-row">
+            <div>
+              <label htmlFor="auth-first-name">First Name</label>
+              <input
+                id="auth-first-name"
+                className="search"
+                type="text"
+                value={firstName}
+                onChange={(e) => setFirstName(e.target.value)}
+                autoComplete="given-name"
+                required
+                style={{ marginBottom: 0 }}
+              />
+            </div>
+            <div>
+              <label htmlFor="auth-last-name">Last Name <span className="muted">(optional)</span></label>
+              <input
+                id="auth-last-name"
+                className="search"
+                type="text"
+                value={lastName}
+                onChange={(e) => setLastName(e.target.value)}
+                autoComplete="family-name"
+                style={{ marginBottom: 0 }}
+              />
+            </div>
+          </div>
+        )}
+
         <label htmlFor="auth-email">Email</label>
         <input
           id="auth-email"
@@ -86,6 +163,33 @@ function AuthForm() {
           required
           minLength={6}
         />
+
+        {mode === "sign_up" && (
+          <>
+            <label htmlFor="auth-confirm-password">Confirm Password</label>
+            <input
+              id="auth-confirm-password"
+              className="search"
+              type="password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              autoComplete="new-password"
+              required
+              minLength={6}
+            />
+
+            <ul className="password-rules">
+              {PASSWORD_RULES.map((rule) => {
+                const met = rule.test(password);
+                return (
+                  <li key={rule.key} className={met ? "password-rule-met" : "password-rule-unmet"}>
+                    <span aria-hidden="true">{met ? "✓" : "○"}</span> {rule.label}
+                  </li>
+                );
+              })}
+            </ul>
+          </>
+        )}
 
         {error ? <p className="auth-message auth-message-error">{error}</p> : null}
         {notice ? <p className="auth-message auth-message-ok">{notice}</p> : null}

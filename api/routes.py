@@ -52,6 +52,10 @@ def _job_dir(job_id: str) -> Path:
     return JOBS_DIR / job_id
 
 
+def _job_meta_path(job_id: str) -> Path:
+    return _job_dir(job_id) / "job_meta.json"
+
+
 def _rag_status_path(job_id: str) -> Path:
     return _job_dir(job_id) / "rag_status.json"
 
@@ -390,6 +394,48 @@ def _run_pipeline(job_id: str) -> None:
         _set_status(job_id, "failed", 100, "Failed", errors=[str(exc)])
 
 
+@router.get("/jobs")
+def list_jobs(user: dict = Depends(get_current_user)) -> Dict[str, Any]:
+    """This user's previous scans, newest first - powers the Documents page's scan
+    history list. Scoped to job_meta.json's user_id (see /upload); jobs uploaded
+    before that tracking existed have no meta file and are skipped rather than
+    shown with ambiguous/unknown ownership."""
+    user_id = user.get("sub")
+    scans: list[Dict[str, Any]] = []
+
+    if JOBS_DIR.exists():
+        for job_dir in JOBS_DIR.iterdir():
+            if not job_dir.is_dir():
+                continue
+            job_id = job_dir.name
+            meta_path = _job_meta_path(job_id)
+            if not meta_path.exists():
+                continue
+            try:
+                meta = _read_json(meta_path)
+            except JSONDecodeError:
+                continue
+            if meta.get("user_id") != user_id:
+                continue
+
+            status_file = _status_path(job_id)
+            current = _ensure_terminal_status(job_id, _read_json(status_file)) if status_file.exists() else {}
+
+            scans.append(
+                {
+                    "job_id": job_id,
+                    "filename": meta.get("filename") or "unknown.dwg",
+                    "created_at": meta.get("created_at"),
+                    "status": current.get("status", "unknown"),
+                    "progress": current.get("progress", 0),
+                    "has_compliance_report": (job_dir / "compliance_report.json").exists(),
+                }
+            )
+
+    scans.sort(key=lambda s: s.get("created_at") or "", reverse=True)
+    return {"scans": scans}
+
+
 @router.post("/upload", response_model=UploadResponse)
 async def upload(file: UploadFile = File(...), user: dict = Depends(get_current_user)) -> UploadResponse:
     filename = file.filename or ""
@@ -400,6 +446,20 @@ async def upload(file: UploadFile = File(...), user: dict = Depends(get_current_
     job_dir = _job_dir(job_id)
     job_dir.mkdir(parents=True, exist_ok=True)
     input_path = job_dir / "input.dwg"
+
+    # Recorded so GET /jobs can list "my previous scans" scoped to the uploader -
+    # without this, any authenticated user could list/open any other user's jobs,
+    # since job_id alone carries no ownership information.
+    _write_json(
+        _job_meta_path(job_id),
+        {
+            "job_id": job_id,
+            "user_id": user.get("sub"),
+            "user_email": user.get("email"),
+            "filename": filename,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
 
     with input_path.open("wb") as out:
         while True:
@@ -551,25 +611,26 @@ def results_summary(job_id: str, user: dict = Depends(get_current_user)) -> Dict
             "warning_count": len(report.get("warnings") or []),
         }
 
-    # Same artifact list _collect_extracted_info() tracks, but just path existence - no file
-    # contents read, so this stays cheap regardless of how large those files are.
-    generated_files = {
-        key: str(job_dir / filename)
-        for key, filename in {
-            "dxf_semantic": "dxf_semantic.json",
-            "entity_registry": "entity_registry.json",
-            "cad_model": "cad_model.json",
-            "relation_graph": "relation_graph.json",
-            "page_semantic": "semantic/page_semantic.json",
-            "building_spatial_model": "building_spatial_model.json",
-            "building_knowledge_model": "building_knowledge_model.json",
-            "knowledge_graph": "knowledge_graph.json",
-            "compliance_report": "compliance_report.json",
-            "processing_report": "processing_report.json",
-            "run_manifest": "run_manifest.json",
-        }.items()
-        if (job_dir / filename).exists()
-    }
+    # Same artifact list _collect_extracted_info() tracks, but just a stat() call per file -
+    # no content read, so this stays cheap regardless of how large the files are. Sizes power
+    # the Documents page's per-file size display for the download-only side list.
+    generated_files: Dict[str, Any] = {}
+    for key, filename in {
+        "dxf_semantic": "dxf_semantic.json",
+        "entity_registry": "entity_registry.json",
+        "cad_model": "cad_model.json",
+        "relation_graph": "relation_graph.json",
+        "page_semantic": "semantic/page_semantic.json",
+        "building_spatial_model": "building_spatial_model.json",
+        "building_knowledge_model": "building_knowledge_model.json",
+        "knowledge_graph": "knowledge_graph.json",
+        "compliance_report": "compliance_report.json",
+        "processing_report": "processing_report.json",
+        "run_manifest": "run_manifest.json",
+    }.items():
+        path = job_dir / filename
+        if path.exists():
+            generated_files[key] = {"path": str(path), "size_bytes": path.stat().st_size}
 
     return {
         "job_id": job_id,
@@ -638,6 +699,7 @@ _RAW_ARTIFACTS = {
     "building_spatial_model": "building_spatial_model.json",
     "building_knowledge_model": "building_knowledge_model.json",
     "knowledge_graph": "knowledge_graph.json",
+    "page_semantic": "semantic/page_semantic.json",
 }
 
 

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import api from "./apiClient";
 import EntitySummary from "./components/EntitySummary";
 import FileUpload from "./components/FileUpload";
-import JsonViewer from "./components/JsonViewer";
+import ScanList from "./components/ScanList";
+import ScanDetail from "./components/ScanDetail";
 import LiveEventLog from "./components/LiveEventLog";
 import { supabase } from "./supabaseClient";
 import AuthForm from "./components/AuthForm";
@@ -14,7 +15,6 @@ const FAQ_DOCS_URL = import.meta.env.VITE_FAQ_DOCS_URL || "http://localhost:8001
 
 const PAGES = {
   HOME: "home",
-  JSON: "json",
   DOCS: "documents",
   CHAT: "chat",
   PROFILE: "profile",
@@ -29,14 +29,12 @@ const GREETINGS = [
 
 const MENU_ITEMS = [
   { key: PAGES.HOME,     label: "Dashboard",    short: "H" },
-  { key: PAGES.JSON,     label: "Data Viewer",  short: "J" },
   { key: PAGES.DOCS,     label: "Documents",    short: "D" },
   { key: PAGES.CHAT,     label: "Chat",         short: "C" },
 ];
 
 const PAGE_LABELS = {
   [PAGES.HOME]:    "Dashboard",
-  [PAGES.JSON]:    "Data Viewer",
   [PAGES.DOCS]:    "Documents",
   [PAGES.CHAT]:    "Design Chat",
   [PAGES.PROFILE]: "Profile",
@@ -44,7 +42,6 @@ const PAGE_LABELS = {
 
 /* ── SVG Icon Components ── */
 function IconHome()     { return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>; }
-function IconDatabase() { return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>; }
 function IconFiles()    { return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>; }
 function IconChat()     { return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>; }
 function IconUser()     { return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>; }
@@ -57,7 +54,6 @@ function IconX()    { return <svg width="16" height="16" viewBox="0 0 24 24" fil
 
 const NAV_ICONS = {
   [PAGES.HOME]:    <IconHome />,
-  [PAGES.JSON]:    <IconDatabase />,
   [PAGES.DOCS]:    <IconFiles />,
   [PAGES.CHAT]:    <IconChat />,
   [PAGES.PROFILE]: <IconUser />,
@@ -72,6 +68,23 @@ function formatEtaDuration(totalSeconds) {
   const remainingMinutes = minutes % 60;
   if (remainingMinutes === 0) return `~${hours}h`;
   return `~${hours}h ${remainingMinutes}m`;
+}
+
+// The landing page's greeting used to read a name typed once into a Profile
+// "Display Name" field and cached in localStorage forever - it never cleared on
+// sign-out, so a signed-out visitor on a shared machine would still see the last
+// signed-in user's name. Deriving it fresh from the current session instead means
+// it's always tied to who's actually logged in right now (falls back to "User"
+// once session is null, i.e. right after sign-out).
+function deriveFirstNameFromSession(session) {
+  const user = session?.user;
+  if (!user) return "User";
+  const meta = user.user_metadata || {};
+  const metaName = String(meta.full_name || meta.name || meta.first_name || "").trim();
+  if (metaName) return metaName.split(/\s+/)[0];
+  const localPart = String(user.email || "").split("@")[0] || "";
+  const first = localPart.split(/[._-]+/)[0] || localPart;
+  return first ? first.charAt(0).toUpperCase() + first.slice(1) : "User";
 }
 
 function estimateEta(statusData, events) {
@@ -146,10 +159,9 @@ function estimateEta(statusData, events) {
 function App() {
   const [activePage, setActivePage]         = useState(PAGES.HOME);
   const [showBootLanding, setShowBootLanding] = useState(true);
-  const [docsTab, setDocsTab]               = useState("recent");
+  const [docsTab, setDocsTab]               = useState("scans");
+  const [selectedScanId, setSelectedScanId] = useState(null);
   const [theme, setTheme]                   = useState("dark");
-  const [firstName, setFirstName]           = useState("User");
-  const [firstNameInput, setFirstNameInput] = useState("User");
   const [welcomeText, setWelcomeText]       = useState(`${GREETINGS[0]} User`);
   const [selectedFile, setSelectedFile]     = useState(null);
   const [jobId, setJobId]                   = useState("");
@@ -159,6 +171,7 @@ function App() {
   const [busy, setBusy]                     = useState(false);
   const [message, setMessage]               = useState("");
   const [session, setSession]               = useState(null);
+  const firstName                           = deriveFirstNameFromSession(session);
   const [isRecovery, setIsRecovery]         = useState(false);
   const [authLoading, setAuthLoading]       = useState(true);
   const [authIntent, setAuthIntent]         = useState(false);
@@ -237,8 +250,9 @@ function App() {
     const saved = window.localStorage.getItem("dwf_ui_theme");
     if (saved === "light" || saved === "dark") setTheme(saved);
 
-    const savedName = (window.localStorage.getItem("dwf_user_first_name") || "").trim();
-    if (savedName) { setFirstName(savedName); setFirstNameInput(savedName); }
+    // One-time cleanup: this used to be where the landing page's stale-name bug
+    // came from (see deriveFirstNameFromSession) - drop it so it doesn't linger.
+    window.localStorage.removeItem("dwf_user_first_name");
   }, []);
 
   useEffect(() => {
@@ -276,14 +290,6 @@ function App() {
 
     return () => window.clearInterval(tick);
   }, [firstName]);
-
-  function saveFirstName() {
-    const normalized = (firstNameInput || "").trim() || "User";
-    setFirstName(normalized);
-    setFirstNameInput(normalized);
-    window.localStorage.setItem("dwf_user_first_name", normalized);
-    setMessage(`Welcome name updated: ${normalized}`);
-  }
 
   async function uploadFile(file) {
     const form = new FormData();
@@ -380,8 +386,7 @@ function App() {
     }
   };
 
-  const generatedFiles = results?.generated_files || {};
-  const eta            = estimateEta(statusData, events);
+  const eta = estimateEta(statusData, events);
 
   /* ── Page Renderers ── */
 
@@ -404,37 +409,26 @@ function App() {
     );
   }
 
-  function renderJsonPage() {
-    return (
-      <div className="layout layout-single">
-        <div className="reveal-card" style={{ "--delay": "0ms" }}>
-          <JsonViewer jobId={results?.job_id} />
-        </div>
-      </div>
-    );
-  }
-
   function renderDocumentsPage() {
     return (
       <div className="layout layout-single">
         <section className="card reveal-card" style={{ "--delay": "0ms" }}>
           <h2>Documents</h2>
           <div className="doc-tabs" role="tablist">
-            <button type="button" className={`doc-tab${docsTab === "recent" ? " doc-tab-active" : ""}`} onClick={() => setDocsTab("recent")}>Recent Processed</button>
-            <button type="button" className={`doc-tab${docsTab === "faq" ? " doc-tab-active" : ""}`}    onClick={() => setDocsTab("faq")}>FAQ Documents</button>
+            <button
+              type="button"
+              className={`doc-tab${docsTab === "scans" ? " doc-tab-active" : ""}`}
+              onClick={() => { setDocsTab("scans"); setSelectedScanId(null); }}
+            >
+              Previous Scans
+            </button>
+            <button type="button" className={`doc-tab${docsTab === "faq" ? " doc-tab-active" : ""}`} onClick={() => setDocsTab("faq")}>FAQ Documents</button>
           </div>
-          {docsTab === "recent" ? (
-            Object.keys(generatedFiles).length ? (
-              <div className="doc-list">
-                {Object.entries(generatedFiles).map(([key, value]) => (
-                  <div key={key} className="doc-item">
-                    <span className="doc-name">{key}</span>
-                    <span className="doc-path">{String(value)}</span>
-                  </div>
-                ))}
-              </div>
+          {docsTab === "scans" ? (
+            selectedScanId ? (
+              <ScanDetail jobId={selectedScanId} onBack={() => setSelectedScanId(null)} />
             ) : (
-              <p className="muted" style={{ fontSize: "0.82rem" }}>No generated documents yet. Run a file from Dashboard first.</p>
+              <ScanList onSelect={setSelectedScanId} />
             )
           ) : (
             <div className="faq-docs-panel">
@@ -463,21 +457,10 @@ function App() {
               </button>
             </div>
           </div>
-          <div className="profile-name-form">
-            <label htmlFor="first-name-input">Display Name</label>
-            <div className="profile-name-row">
-              <input
-                id="first-name-input"
-                className="search"
-                value={firstNameInput}
-                onChange={(e) => setFirstNameInput(e.target.value)}
-                placeholder="Enter first name"
-                style={{ marginBottom: 0 }}
-              />
-              <button type="button" className="button" onClick={saveFirstName}>Save</button>
-            </div>
-            <p className="muted" style={{ margin: 0, fontSize: "0.77rem" }}>Landing welcome text uses this saved name.</p>
-          </div>
+          <p className="muted" style={{ margin: "10px 0 0", fontSize: "0.77rem" }}>
+            The landing page's welcome text greets you as "{firstName}", taken from your account
+            {session?.user?.user_metadata?.full_name ? "" : "'s email"}.
+          </p>
         </section>
       </div>
     );
@@ -644,7 +627,6 @@ function App() {
   }
 
   function renderPage() {
-    if (activePage === PAGES.JSON)    return renderJsonPage();
     if (activePage === PAGES.DOCS)    return renderDocumentsPage();
     if (activePage === PAGES.CHAT)    return renderChatPage();
     if (activePage === PAGES.PROFILE) return renderProfilePage();
