@@ -84,3 +84,29 @@ path no longer in the live flow. Updated frontend upload dropzone/copy (`.dwg` i
 160/160 passing; ran `process_dwg()` twice against the same fixture and diffed every output file
 byte-for-byte (excluding timestamp/absolute-path/timing fields) with zero differences, confirming
 determinism holds for the new pipeline. Updated architecture.md and pipeline.md accordingly.
+
+
+## [2026-07-27] ingest | Relation-graph fix, RAG/Data-Viewer reconciliation, Supabase auth
+
+Ingested three merged commits not yet reflected in the wiki: `c67c9d9` (relation-graph hang/OOM fix +
+RAG collection-limit + Data Viewer timeout), `d8d710f` (merge reconciling that fix with a teammate's,
+A4ityaMishra's, independent port of the same two production bugs plus a py3.10 `datetime.UTC` fix), and
+`766f3a3` (merge bringing all of the above into `main`, which had independently gained a full Supabase
+auth layer from `30f3849` that neither prior side had seen). Read the three merge-commit messages and
+diff stats (`git show --stat`) rather than the full diffs - sufficient for a synthesis-level wiki entry;
+did not re-read `cad/knowledge.py`/`spatial.py`/`topology.py`/`rag/store.py` line-by-line.
+
+Key finding: the relation-graph hang traced to a 1000x unit-scale bug (DWG assumed mm, real file
+authored in meters) compounding with a duplicate relation pass and an unbounded dedup cache - fixed with
+a bbox NEAR-relation prefilter and `DWF_DWG_ASSUMED_UNIT` override. RAG's Weaviate free-tier
+1-collection limit and `/results` payload-size problems were each independently fixed twice (by this
+session and by a teammate) and reconciled, keeping the best of both. Auth (JWT via Supabase, `api/auth.py`,
+`Depends(get_current_user)` on every route) was added by a teammate on a separate branch and merged in
+afterward; flagged as **unverified end-to-end** per the merge commit's own admission (no `SUPABASE_URL`
+in that environment - only 401-rejection behavior was confirmed, not a successful authenticated request).
+
+Updated `wiki/pipeline.md` (new relation-graph-fix subsection under section 3, new endpoint rows and an
+auth note + a merged-fixes subsection under section 5) and `wiki/index.md` (new "Latest" banner pointing
+to this state). Did not touch `wiki/architecture.md` or `wiki/project-status.md` - no structural changes
+to repo layout or component boundaries came out of these three commits, just bug fixes and an auth layer
+already noted via the endpoint table. No source code touched.

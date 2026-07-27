@@ -55,6 +55,21 @@ more depth.
 - `backend_python/relations/` and `build_relationships.py` run relation detection between entities
   (connected, intersecting, parallel, perpendicular, near, overlaps, contains), producing
   `relation_graph.json`.
+
+**Fixed 2026-07-22 (git `c67c9d9`): multi-hour hang / ~24GB memory crash on full-scale drawings.** Three
+compounding causes, all in `backend_python/cad/knowledge.py`, `spatial.py`, and `topology.py`:
+  1. A duplicate whole-drawing relation pass — `cad/knowledge.py`'s normalizer already computed it once
+     silently, and `process_dwf.py` recomputed it again.
+  2. An unbounded pair/edge dedup cache in `cad/topology.py`, never actually needed outside the
+     (unused-in-production) incremental-graph path.
+  3. A **1000x unit-scale bug**: DWG geometry from `dwg/parser.py` is assumed millimeters (see the
+     `$INSUNITS` limitation above), but the real-world drawing that triggered the hang was authored in
+     meters — this alone produced ~7,600 candidate neighbors per entity instead of the expected ~277,
+     because every NEAR-relation distance threshold was off by 1000x.
+  Fix: a bounding-box prefilter for NEAR relations in `cad/spatial.py` (cuts candidates before the
+  expensive distance check), and a `DWF_DWG_ASSUMED_UNIT` env var to override the millimeter default
+  for source files known to be authored in a different unit. Verified against the real multi-GB job that
+  originally hung.
 - `backend_python/entity_store/` and `knowledge/` hold the entity registry (deterministic UUIDs) and the
   higher-level knowledge-model abstractions (`knowledge_model.json`).
 
@@ -82,10 +97,40 @@ more depth.
 | `/process/{job_id}` | POST | Start processing a DWG job |
 | `/status/{job_id}` | GET | Job status + ETA |
 | `/results/{job_id}` | GET | Final results, artifacts, run manifest |
+| `/results/{job_id}/summary` | GET | Cheap dashboard summary (added 2026-07-22, see below) |
+| `/results/{job_id}/tab/{tab}` | GET | Lazy per-tab data fetch (added 2026-07-22) |
+| `/results/{job_id}/tab/{tab}/download` | GET | Size-guarded raw-artifact download fallback (added 2026-07-22) |
+| `/results/{job_id}/raw/{artifact}` | GET | General raw-artifact download, broader artifact-type coverage (added 2026-07-22) |
 | `/events/{job_id}` | GET | Newline-delimited JSON event stream |
 | `/rag/status/{job_id}` | GET | RAG ingestion/index status for a job |
 | `/chat/{job_id}` | POST | Chat over a job's knowledge model (RAG) |
 | `/query/{job_id}` | POST | Structured query over a job's knowledge model |
+
+**All routes now require auth** (added 2026-07-21 on a separate branch, merged 2026-07-22, git `30f3849`
++ `766f3a3`): `api/auth.py` verifies a Supabase JWT via `Depends(get_current_user)` on every route,
+including the four new results/tab routes above. Frontend (`apiClient.js`, `AuthForm.jsx`,
+`ResetPasswordForm.jsx`, `supabaseClient.js`) gates the whole app behind sign-in/sign-up. **Unverified**:
+the actual JWT-verified path — the session that wired auth into the new routes had no `SUPABASE_URL`
+configured, so it only confirmed the new routes 401 identically to pre-existing authenticated routes,
+not that a real login → authenticated request round-trip works. Verify this before relying on it.
+
+**Fixed 2026-07-22 (git `c67c9d9`, reconciled with a teammate's independent fix in `d8d710f`): two
+production bugs only visible once full-scale extraction actually completes.**
+- RAG ingestion was permanently failing after the first job — Weaviate's free tier allows only 1
+  collection, and `rag/store.py` was creating one per job. Fixed by switching to a single shared
+  collection filtered by `job_id` (naming reconciled to a public `COLLECTION_NAME` convention).
+  `rag/ingester.py` also gained a two-step `create_collection()` + `delete_job_chunks()` split (kept
+  from the teammate's version) instead of one combined step.
+- The Data Viewer/dashboard never loaded on large jobs — `/results/{job_id}` inlined multi-GB artifacts
+  (`cad_model.json`, etc.) into a single response. Split into the cheap `/summary` endpoint (backed by a
+  new `cad_model_summary.json` sidecar so the dashboard never parses the full file) plus lazy per-tab
+  `/tab/{tab}` fetches and a size-guarded `/tab/{tab}/download` fallback. The teammate's independent fix
+  additionally made `_collect_extracted_info` skip embedding large-artifact content into
+  `extracted_info.json` (the actual root cause of that file ballooning to gigabytes; kept as-is) and
+  fixed an unrelated Python 3.10 `datetime.UTC` import crash (kept, unmodified).
+  Verified end-to-end against a real multi-GB job: `/summary` + `/tab/{tab}` + `/tab/{tab}/download`,
+  plus the broader `/raw/{artifact}` endpoint from the teammate's side kept as a general download
+  capability (non-conflicting route, covers more artifact types).
 
 `INTEGRATION_GUIDE.md` documents integrating the (now-fallback) `extractor` package directly into a
 Flask/FastAPI route, a LangGraph workflow node, batch processing, and DB storage — those examples predate

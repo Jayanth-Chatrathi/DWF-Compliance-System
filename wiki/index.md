@@ -7,6 +7,16 @@ sources: []
 
 Synthesized project knowledge base for DWF-Compliance-System. Start here each session.
 
+**Latest, as of 2026-07-22 (git `766f3a3`, merged to `main`):** three things landed since the DWG rewrite
+below — (1) a relation-graph hang/OOM root-caused to a 1000x unit-scale bug plus duplicate computation
+and an unbounded dedup cache, now fixed with a bbox prefilter and a `DWF_DWG_ASSUMED_UNIT` override; (2)
+the Data Viewer/`/results` payload and RAG's Weaviate free-tier collection-limit bug (both independently
+also fixed by a teammate, A4ityaMishra, and reconciled in the merge); (3) a full **Supabase auth** layer
+(`api/auth.py`, JWT verification via `Depends(get_current_user)` on every route, `frontend/src/apiClient.js`)
+— **added by a teammate on a separate branch, not this session**, and its authenticated-request path
+is still unverified end-to-end (only 401-rejection behavior was confirmed; no `SUPABASE_URL` was
+available to test a real login). See [[pipeline]] section 3 and [[project-status]] for detail.
+
 **Third-generation pipeline as of 2026-07-21 (git commit `f56a4b4`): DWG-first via Aspose.CAD for
 Python, no CloudConvert/DXF conversion step.** Input is `.dwg` only now (not DWF/DWFx). Root docs
 (`README.md`, `SETUP.md`, `CONTRIBUTING.md`) were **not** updated for this rewrite and still describe
