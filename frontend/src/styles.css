@@ -192,6 +192,11 @@ body {
   50%      { transform: translateY(-3px); }
 }
 
+@keyframes chatReadyPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(5,150,105,0.45); }
+  50%       { box-shadow: 0 0 0 6px rgba(5,150,105,0); }
+}
+
 /* ── 4. Ambient Background ────────────────────────────────────── */
 .ambient-bg {
   position: fixed;
@@ -1014,9 +1019,10 @@ body {
 .layout-home {
   flex: 1;
   min-height: 0;
-  grid-template-rows: 1fr 1fr;
+  grid-template-rows: 1fr 1fr auto;
 }
 .layout-home .reveal-card { display: flex; min-width: 0; min-height: 0; }
+.layout-home .reveal-card-full { grid-column: 1 / -1; }
 .layout-home .reveal-card > .card { width: 100%; min-height: 0; display: flex; flex-direction: column; }
 .layout-single { grid-template-columns: 1fr; }
 
@@ -1560,6 +1566,22 @@ body {
   border: 1px solid rgba(5,150,105,0.22);
   letter-spacing: 0.03em;
   animation: floatBadge 3s ease-in-out infinite;
+}
+
+/* Chat nav-tab indicator: pops in the moment RAG ingestion finishes, then
+   keeps pulsing so it's noticeable until the user actually opens the tab. */
+.chat-ready-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #fff;
+  background: var(--ok);
+  animation: popIn 420ms var(--spring) both, chatReadyPulse 1.6s ease-out 420ms infinite;
 }
 
 .chat-waiting { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; }

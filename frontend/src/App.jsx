@@ -235,8 +235,11 @@ function App() {
     }
   }, [session, authIntent]);
 
+  // Polls regardless of which tab is active (not just PAGES.CHAT) so the
+  // "ready" nav badge can appear while the user is still on the dashboard,
+  // before they've ever opened the Chat tab.
   useEffect(() => {
-    if (!jobId || activePage !== PAGES.CHAT) {
+    if (!jobId) {
       if (ragPollRef.current) { clearInterval(ragPollRef.current); ragPollRef.current = null; }
       return;
     }
@@ -252,7 +255,7 @@ function App() {
     poll();
     ragPollRef.current = setInterval(poll, 1500);
     return () => { if (ragPollRef.current) { clearInterval(ragPollRef.current); ragPollRef.current = null; } };
-  }, [jobId, activePage]);
+  }, [jobId]);
 
   useEffect(() => {
     const saved = window.localStorage.getItem("dwf_ui_theme");
@@ -343,6 +346,7 @@ function App() {
     if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
     pollInFlightRef.current = false;
     setBusy(true); setMessage(""); setResults(null); setEvents([]); lastEventSeqRef.current = 0;
+    setRagStatus({ status: "not_started", chunk_count: 0 });
     progressSamplesRef.current = [];
 
     try {
@@ -422,11 +426,11 @@ function App() {
         <div className="reveal-card" style={{ "--delay": "160ms" }}>
           <EntitySummary results={results} />
         </div>
-        <div className="reveal-card" style={{ "--delay": "220ms" }}>
-          <DownloadableFiles results={results} />
-        </div>
-        <div className="reveal-card" style={{ "--delay": "280ms" }}>
+        <div className="reveal-card" style={{ "--delay": "240ms" }}>
           <LiveEventLog events={events} />
+        </div>
+        <div className="reveal-card reveal-card-full" style={{ "--delay": "320ms" }}>
+          <DownloadableFiles results={results} />
         </div>
       </div>
     );
@@ -749,6 +753,9 @@ function App() {
                 >
                   <span className="mobile-drawer-icon">{NAV_ICONS[item.key]}</span>
                   {item.label}
+                  {item.key === PAGES.CHAT && ragStatus.status === "ready" && activePage !== PAGES.CHAT ? (
+                    <span className="chat-ready-badge" aria-label="Chat assistant ready">Ready</span>
+                  ) : null}
                 </button>
               ))}
             </nav>
@@ -801,6 +808,9 @@ function App() {
             >
               <span className="topnav-item-icon">{NAV_ICONS[item.key]}</span>
               {item.label}
+              {item.key === PAGES.CHAT && ragStatus.status === "ready" && activePage !== PAGES.CHAT ? (
+                <span className="chat-ready-badge" aria-label="Chat assistant ready">Ready</span>
+              ) : null}
             </button>
           ))}
         </div>
