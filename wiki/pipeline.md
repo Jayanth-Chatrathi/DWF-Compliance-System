@@ -69,6 +69,42 @@ compounding causes, all in `backend_python/cad/knowledge.py`, `spatial.py`, and 
   Fix: a bounding-box prefilter for NEAR relations in `cad/spatial.py` (cuts candidates before the
   expensive distance check), and a `DWF_DWG_ASSUMED_UNIT` env var to override the millimeter default
   for source files known to be authored in a different unit. Verified against the real multi-GB job that
+  originally hung/OOM'd (see below for a further 2026-07-27 fix and optimization pass on this same area).
+
+**Fixed 2026-07-27: a real determinism gap in the grid spatial-index backend, plus a segment-math
+performance optimization.** A code-level investigation (not just doc review) after the 07-22 fix found
+that `spatial/index.py`'s `_GridBackend.intersects()` returned `list(some_set_of_entity_id_strings)` —
+since this repo never pins `PYTHONHASHSEED`, Python randomizes `str` hashing per process, so a fresh
+`set`'s iteration order is not guaranteed identical across two separate process invocations of the exact
+same input. This fed directly into `relations/engine.py`'s candidate-neighbor loop, `cad/topology.py`'s
+wall-pair loop, and `cad/spatial.py`'s BFS connected-component traversal (`queue.extend(adj[cur] -
+visited)` iterates another unordered set) — none of which sorted their output before serializing.
+**Confirmed empirically**, not just reasoned about: running `process_dwg()` on the same fixture twice, in
+two separate `python` processes, with the grid backend forced, produced a different `relation_graph.json`
+edge order before the fix and byte-identical output after it (`entity_a`/`entity_b` content itself was
+always correct either way, thanks to an existing `cand_id <= entity_id` invariant — only serialized
+*order* was at risk, but that's still a real byte-for-byte determinism failure for the "same input, same
+output" guarantee this pipeline claims). Fix: `_GridBackend.intersects()` and `_RTreeBackend.intersects()`
+(`spatial/index.py`) now return `sorted(...)`, `find_connected_lines`' BFS (`cad/spatial.py`) sorts its
+queue extension, and `RelationGraph.to_dict()` / `TopologyReport.to_dict()` / `ConnectedGroup.to_dict()`
+additionally sort their output lists at the serialization boundary as a second, independent guarantee.
+Verified: two separate-process runs against the same fixture, diffed with a normalizer that excludes only
+the documented timestamp/absolute-path/timing fields, are now byte-identical under both the `grid` and
+`rtree` backends (previously only `relation_graph.json`'s edge order was shown to differ pre-fix; other
+outputs happened not to trigger the bug on this small fixture, but the same unsorted-set root cause
+applied to all of them).
+
+Also optimized `relations/evaluators.py`'s `_segments_intersect` and the segment-distance core of
+`_min_shape_distance` (used by INTERSECTS/NEAR for POLYLINE/SPLINE entities) — these were a full
+`O(segments_a × segments_b)` cross product with no pruning, the actual remaining hot path for long
+arc-densified curves (`geometry/normalizer.py` can emit up to ~192 points per bulged arc segment). Added a
+per-segment bounding-box prefilter (a box's distance is always a valid lower bound on the true shape
+distance, so skipping pairs whose boxes can't beat the current best changes nothing about the result) plus
+an early exit at exactly 0.0 for `_min_shape_distance` (touching/intersecting segments can't go lower).
+Verified behavior-identical against a naive reference implementation over 4,000 randomized trials (0
+mismatches) before measuring speedup: ~10.7x on `_segments_intersect` and ~6.2x on the `_min_shape_distance`
+segment core, benchmarked on two ~190-segment near-parallel arc-densified curves (the realistic worst case
+for this code path). Full 160-test suite still passes unchanged.
   originally hung.
 - `backend_python/entity_store/` and `knowledge/` hold the entity registry (deterministic UUIDs) and the
   higher-level knowledge-model abstractions (`knowledge_model.json`).

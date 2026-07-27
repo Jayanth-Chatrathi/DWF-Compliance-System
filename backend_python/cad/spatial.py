@@ -64,7 +64,12 @@ class ConnectedGroup:
     def to_dict(self) -> Dict[str, Any]:
         return {
             "group_id": self.group_id,
-            "entity_ids": self.entity_ids,
+            # sorted() at the output boundary only - is_closed above is computed from
+            # the unsorted BFS-order component, since _is_closed_chain's heuristic is
+            # itself order-sensitive; that BFS order is already made deterministic in
+            # find_connected_lines (see the sorted() there), this is just belt-and-suspenders
+            # for the serialized field.
+            "entity_ids": sorted(self.entity_ids),
             "is_closed": self.is_closed,
             "point_count": len(self.all_points),
             "bounding_box": self.bounding_box.to_dict() if self.bounding_box else None,
@@ -148,7 +153,12 @@ def find_connected_lines(
                 continue
             visited.add(cur)
             component.append(cur)
-            queue.extend(adj[cur] - visited)
+            # sorted(): adj[cur] is a set, so its iteration order depends on Python's
+            # per-process string hash randomization (no PYTHONHASHSEED pinned anywhere
+            # in this repo) - without this, BFS visitation order, and therefore
+            # component/entity_ids order and _is_closed_chain's result (which is itself
+            # order-sensitive), could vary across separate process runs of the same input.
+            queue.extend(sorted(adj[cur] - visited))
 
         # Collect all points in the component
         all_pts: List[List[float]] = []

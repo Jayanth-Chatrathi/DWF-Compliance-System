@@ -71,12 +71,24 @@ class TopologyReport:
     opening_candidates: List[Dict[str, Any]]  # gaps between wall endpoints
 
     def to_dict(self) -> Dict[str, Any]:
+        # Sorted by a stable key rather than append order, which depends on upstream
+        # spatial-index candidate-scan order - see spatial/index.py's intersects() for
+        # the underlying reason (str hash randomization) this needs pinning at the
+        # serialization boundary too, for the same byte-identical-output guarantee.
+        relationships = sorted(
+            self.wall_relationships,
+            key=lambda r: (r.entity_id_a, r.entity_id_b, r.relationship),
+        )
+        openings = sorted(
+            self.opening_candidates,
+            key=lambda o: (o["entity_id_a"], o["endpoint_a"], o["entity_id_b"], o["endpoint_b"]),
+        )
         return {
-            "wall_relationships": [r.to_dict() for r in self.wall_relationships],
+            "wall_relationships": [r.to_dict() for r in relationships],
             "connected_wall_count": self.connected_wall_count,
             "parallel_wall_count": self.parallel_wall_count,
             "perpendicular_wall_count": self.perpendicular_wall_count,
-            "opening_candidates": self.opening_candidates,
+            "opening_candidates": openings,
         }
 
 

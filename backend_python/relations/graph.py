@@ -64,8 +64,15 @@ class RelationGraph:
         return set(self._edge_keys)
 
     def to_dict(self, benchmarks: Dict[str, Any] | None = None) -> Dict[str, Any]:
+        # Sorted by a stable key rather than emitted in append order: append order
+        # depends on candidate-scan order upstream (spatial index queries), which - even
+        # with the sorted-candidate fix in spatial/index.py - is one more indirection than
+        # this needs. Sorting the final list here is the cheapest, most bulletproof
+        # guarantee of byte-identical relation_graph.json across repeated runs, independent
+        # of any indexing/traversal detail upstream, current or future.
+        ordered = sorted(self._edges, key=lambda e: (e.entity_a, e.entity_b, e.relation_type))
         return {
             "edge_count": len(self._edges),
-            "edges": [edge.to_dict() for edge in self._edges],
+            "edges": [edge.to_dict() for edge in ordered],
             "benchmarks": dict(benchmarks or {}),
         }

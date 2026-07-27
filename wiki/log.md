@@ -110,3 +110,49 @@ auth note + a merged-fixes subsection under section 5) and `wiki/index.md` (new 
 to this state). Did not touch `wiki/architecture.md` or `wiki/project-status.md` - no structural changes
 to repo layout or component boundaries came out of these three commits, just bug fixes and an auth layer
 already noted via the endpoint table. No source code touched.
+
+
+## [2026-07-27] ingest | Determinism gap fixed (grid backend) + relation-math performance optimization
+
+User asked to optimize the pipeline while guaranteeing 100% deterministic extraction. Rather than jumping
+to performance work, first spawned a code-level investigation (not doc review) of the actual pipeline hot
+paths post-07-22-fix. It surfaced a real, previously-undocumented determinism bug: `spatial/index.py`'s
+`_GridBackend.intersects()` returned `list(some_set)` - since PYTHONHASHSEED is never pinned anywhere in
+this repo, Python's per-process str-hash randomization means set iteration order (and therefore candidate
+order) is not guaranteed stable across separate process runs of the same input. This fed into
+`relations/engine.py`, `cad/topology.py`'s wall-pair loop, and `cad/spatial.py`'s BFS traversal
+(`adj[cur] - visited`), none of which sorted output before serializing - contradicting `wiki/pipeline.md`'s
+and `SETUP.md`'s existing claim that grid is "the safe default for determinism comparisons" (if anything
+rtree, which doesn't route through Python set iteration, was the more order-stable of the two).
+
+Confirmed the bug empirically before fixing anything: ran `process_dwg()` on `tests/fixtures/sample_entities.dxf`
+twice, in two separate `python` subprocess invocations (necessary since hash randomization is fixed once
+per process at startup - a single-process test would never have caught this), grid backend forced. Got a
+different `relation_graph.json` edge order between the two runs, proving the bug was real and live, not
+theoretical. Fixed by sorting at the root (`_GridBackend.intersects()` / `_RTreeBackend.intersects()` in
+`spatial/index.py`, and the BFS queue extension in `cad/spatial.py`) plus a second independent guarantee at
+each serialization boundary (`RelationGraph.to_dict()`, `TopologyReport.to_dict()`, `ConnectedGroup.to_dict()`
+now sort their lists). Re-ran the same two-separate-process test post-fix: byte-identical output (via a
+normalizer excluding only the documented timestamp/absolute-path/timing fields) under both the `grid` and
+`rtree` backends.
+
+Also optimized the actual remaining performance hot path the investigation flagged: `relations/evaluators.py`'s
+`_segments_intersect` and `_min_shape_distance` did a full `O(segments_a × segments_b)` cross product with
+no pruning - the dominant cost for long arc-densified polylines (`geometry/normalizer.py` emits up to ~192
+points per bulged arc). Added a per-segment bounding-box prefilter (valid lower bound, so it changes
+nothing about the result, only how many pairs reach the expensive exact math) plus an early exit at exactly
+0.0 for the distance case. Verified behavior-identical against a naive reference implementation over 4,000
+randomized trials (0 mismatches) before measuring ~10.7x / ~6.2x speedups on a realistic worst-case
+(two ~190-segment near-parallel arc-densified curves).
+
+Did not touch the intentional duplicate-relation-pass tradeoff `cad/topology.py:94-104` explicitly documents
+(cad/knowledge.py's whole-drawing pass vs. relations/engine.py's second pass) - that's a deliberate
+consistency-over-cost decision already reasoned about in-code, not a bug, and consolidating it carries real
+risk of quietly diverging `cad_model.json` from `relation_graph.json`. Also did not parallelize relation
+detection itself (only per-page geometry normalization is parallelized today, via `ProcessPoolExecutor` in
+`geometry/normalizer.py`, off by default) - spatially partitioning relation detection across processes would
+need a halo/overlap-region scheme to avoid missing cross-partition relations, and there's no full-scale
+fixture in this repo to validate that kind of change against; flagged as a possible future direction, not
+attempted. Full 160-test suite passes unchanged. Updated `wiki/pipeline.md` (extended the section 3
+relation-graph-fix note with this determinism fix and the evaluator optimization). No source files in
+`docs/archived/` or root guides touched (already deleted).

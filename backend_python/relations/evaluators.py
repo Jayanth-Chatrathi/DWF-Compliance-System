@@ -263,9 +263,42 @@ def _segment_intersection(p1: Point, p2: Point, p3: Point, p4: Point) -> Optiona
     return None
 
 
+SegBounds = Tuple[float, float, float, float]
+
+
+def _segment_bounds(a: Point, b: Point) -> SegBounds:
+    (x1, y1), (x2, y2) = a, b
+    return (min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2))
+
+
+def _segment_bounds_gap_sq(b1: SegBounds, b2: SegBounds) -> float:
+    """Squared lower-bound gap between two segment bounding boxes (0.0 if they overlap).
+
+    Same lower-bound argument as Bounds.distance_to (spatial/bounds.py): a box's
+    distance to another box can never exceed the true distance between shapes
+    enclosed by them, so it's a safe cheap pre-check before exact segment math.
+    """
+    dx = max(b1[0] - b2[2], b2[0] - b1[2], 0.0)
+    dy = max(b1[1] - b2[3], b2[1] - b1[3], 0.0)
+    return dx * dx + dy * dy
+
+
 def _segments_intersect(segs_a: List[Segment], segs_b: List[Segment]) -> bool:
+    """True if any segment in segs_a intersects any segment in segs_b.
+
+    For long POLYLINE/SPLINE entities (arc-densified curves can carry ~190
+    segments each), the naive O(segs_a * segs_b) parametric-intersection check
+    is the dominant cost of relation detection on real drawings. A per-segment
+    bounding-box overlap test is a necessary condition for true intersection, so
+    skipping pairs whose boxes don't overlap changes nothing about the result -
+    only how many pairs reach the exact parametric solve in _segment_intersection.
+    """
+    bounds_b = [_segment_bounds(b1, b2) for b1, b2 in segs_b]
     for a1, a2 in segs_a:
-        for b1, b2 in segs_b:
+        ba = _segment_bounds(a1, a2)
+        for (b1, b2), bb in zip(segs_b, bounds_b):
+            if ba[2] < bb[0] or bb[2] < ba[0] or ba[3] < bb[1] or bb[3] < ba[1]:
+                continue
             if _segment_intersection(a1, a2, b1, b2) is not None:
                 return True
     return False
@@ -298,6 +331,34 @@ def _segment_to_segment_distance(a1: Point, a2: Point, b1: Point, b2: Point) -> 
     )
 
 
+def _min_segment_pair_distance(segs_a: List[Segment], segs_b: List[Segment]) -> float:
+    """Minimum distance between any segment in segs_a and any in segs_b.
+
+    Same motivation as _segments_intersect: for long densified polylines this
+    cross-product is the hot path. Precomputes each segment's bounding box once
+    and uses it as a branch-and-bound lower bound to skip the 4 point-to-segment
+    distance calls in _segment_to_segment_distance for pairs that provably cannot
+    beat the current best-so-far - this changes nothing about the true minimum
+    returned (a box's distance always lower-bounds the enclosed shapes' true
+    distance), only how many pairs get fully evaluated. Also exits immediately
+    once the best reaches exactly 0.0 (segments touch/intersect), since distance
+    can't go negative from there.
+    """
+    bounds_a = [_segment_bounds(a1, a2) for a1, a2 in segs_a]
+    bounds_b = [_segment_bounds(b1, b2) for b1, b2 in segs_b]
+    best = math.inf
+    for (a1, a2), ba in zip(segs_a, bounds_a):
+        for (b1, b2), bb in zip(segs_b, bounds_b):
+            if _segment_bounds_gap_sq(ba, bb) >= best * best:
+                continue
+            d = _segment_to_segment_distance(a1, a2, b1, b2)
+            if d < best:
+                best = d
+                if best == 0.0:
+                    return 0.0
+    return best
+
+
 def _min_shape_distance(a: Dict[str, Any], b: Dict[str, Any]) -> Optional[float]:
     """Minimum distance between the actual shapes of a and b.
 
@@ -316,11 +377,7 @@ def _min_shape_distance(a: Dict[str, Any], b: Dict[str, Any]) -> Optional[float]
     radius_b = _entity_radius(b)
 
     if segs_a and segs_b:
-        best = min(
-            _segment_to_segment_distance(sa1, sa2, sb1, sb2)
-            for sa1, sa2 in segs_a
-            for sb1, sb2 in segs_b
-        )
+        best = _min_segment_pair_distance(segs_a, segs_b)
         return max(0.0, best - radius_a - radius_b)
 
     if segs_a and not segs_b:

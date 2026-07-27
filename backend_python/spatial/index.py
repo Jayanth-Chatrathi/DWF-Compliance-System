@@ -162,7 +162,14 @@ class _GridBackend:
         out: Set[str] = set()
         for cell in self._cells_for(query_bounds):
             out.update(self._cells.get(cell, set()))
-        return list(out)
+        # Sorted, not just list(out): entity ids are strings, and Python randomizes
+        # str hashing per process (no PYTHONHASHSEED pinned anywhere in this repo), so
+        # set iteration order - and therefore candidate order here - is not guaranteed
+        # stable across separate process invocations of the same input. Every caller
+        # (RelationEngine, cad/topology.py, cad/spatial.py) either serializes this order
+        # directly or builds further sets/BFS traversals from it, so pinning it here is
+        # the single point that makes all of them deterministic for free.
+        return sorted(out)
 
     def nearest(self, center: Tuple[float, float], limit: int) -> List[str]:
         _ = center
@@ -203,7 +210,12 @@ class _RTreeBackend:
 
     def intersects(self, query_bounds: Bounds) -> List[str]:
         raw = self._rtree.intersection((query_bounds.min_x, query_bounds.min_y, query_bounds.max_x, query_bounds.max_y))
-        return [self._int_to_id[i] for i in raw if i in self._int_to_id]
+        # Sorted for the same reason as _GridBackend.intersects(): callers rely on a
+        # stable candidate order for byte-identical output across runs. libspatialindex's
+        # own traversal order is expected to already be deterministic given deterministic
+        # insertion order, but sorting a typically-small candidate list is nearly free and
+        # removes any dependency on that assumption holding across library versions/builds.
+        return sorted(self._int_to_id[i] for i in raw if i in self._int_to_id)
 
     def nearest(self, center: Tuple[float, float], limit: int) -> List[str]:
         x, y = center
