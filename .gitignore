@@ -58,8 +58,11 @@ docs/archived/
 
 # Welcome-page background b-roll (large binaries, not committed — actual
 # clips live in /videos/, served locally via the frontend/public/videos
-# symlink, which is tracked — see frontend/src/videoManifest.js)
+# symlink, which is tracked — see frontend/src/videoManifest.js). Production
+# now serves these from R2 (VITE_R2_VIDEO_BASE_URL); videos_compressed/ is
+# the one-time ffmpeg output staged for upload, also not committed.
 /videos/
+/videos_compressed/
 
 # IDE/OS noise
 Thumbs.db

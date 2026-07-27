@@ -1,7 +1,8 @@
-// Background b-roll for the welcome page. Files live outside the repo (large
-// binaries — see .gitignore) and are served via the frontend/public/videos
-// symlink to the repo-root videos/ directory. Drop new clips into
-// videos/{desktop,mobile}/{light-mode,dark-mode}/ and add an entry here.
+// Background b-roll for the welcome page. Files are served from Cloudflare R2
+// (VITE_R2_VIDEO_BASE_URL) when that env var is set, falling back to the
+// local videos/{desktop,mobile}/{light-mode,dark-mode}/ tree (via the
+// frontend/public/videos symlink) for dev without R2 configured. Drop new
+// clips into videos/ and add an entry here; upload to R2 separately.
 //
 // city/timezone drive the bottom-right city tab and bottom-left clock.
 
@@ -72,5 +73,10 @@ export function pickClip(device, mode) {
 
 export function videoSrc(device, mode, file) {
   const modeDir = mode === "dark" ? "dark-mode" : "light-mode";
-  return `/videos/${device}/${modeDir}/${file}`;
+  const path = `${device}/${modeDir}/${file}`;
+  const base = import.meta.env.VITE_R2_VIDEO_BASE_URL;
+  if (base) {
+    return `${base.replace(/\/$/, "")}/${path}`;
+  }
+  return `/videos/${path}`;
 }
