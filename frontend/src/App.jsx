@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import api from "./apiClient";
 import EntitySummary from "./components/EntitySummary";
+import DownloadableFiles from "./components/DownloadableFiles";
 import FileUpload from "./components/FileUpload";
 import ScanList from "./components/ScanList";
 import ScanDetail from "./components/ScanDetail";
@@ -421,7 +422,10 @@ function App() {
         <div className="reveal-card" style={{ "--delay": "160ms" }}>
           <EntitySummary results={results} />
         </div>
-        <div className="reveal-card" style={{ "--delay": "240ms" }}>
+        <div className="reveal-card" style={{ "--delay": "220ms" }}>
+          <DownloadableFiles results={results} />
+        </div>
+        <div className="reveal-card" style={{ "--delay": "280ms" }}>
           <LiveEventLog events={events} />
         </div>
       </div>
