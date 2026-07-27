@@ -98,6 +98,11 @@ class ChatResponse(BaseModel):
     model: str
 
 
+class ChatHistoryResponse(BaseModel):
+    job_id: str
+    messages: List[ChatMessage] = Field(default_factory=list)
+
+
 class RAGStatusResponse(BaseModel):
     job_id: str
     status: RAGState

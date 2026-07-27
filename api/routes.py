@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -13,7 +14,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 CORE_BACKEND_DIR = ROOT_DIR / "backend_python"
@@ -26,8 +27,11 @@ from query.engine import CADQueryEngine
 from fastapi import Depends
 
 from .auth import get_current_user
+from . import db
 
 from .models import (
+    ChatHistoryResponse,
+    ChatMessage,
     ChatRequest,
     ChatResponse,
     ChatSource,
@@ -43,6 +47,17 @@ from .models import (
 
 JOBS_DIR = ROOT_DIR / "data" / "jobs"
 DEFAULT_DOMAIN_PROFILE = os.getenv("DWF_DOMAIN_PROFILE", "building")
+
+# data/jobs/{job_id}/ is temporary scratch space: raw pipeline artifacts (can
+# reach multiple GB) are downloaded by the user, then swept once durable data
+# (compliance_report -> Postgres, chunks -> Weaviate) has been captured
+# elsewhere. Only runs when Postgres persistence is configured - without it,
+# the filesystem is the only record of a job, so nothing is ever swept.
+_JOB_TTL_HOURS = float(os.getenv("DWF_JOB_TTL_HOURS", "24"))
+# Safety-net TTL for jobs that never got a rag_status.json at all (e.g.
+# uploaded before RAG ingestion existed, or the job failed before reaching
+# that stage) - don't hold scratch space forever just because RAG never ran.
+_JOB_TTL_NO_RAG_HOURS = _JOB_TTL_HOURS * 3
 
 router = APIRouter()
 _status_lock = threading.Lock()
@@ -322,6 +337,82 @@ def _ensure_terminal_status(job_id: str, current: Dict[str, Any]) -> Dict[str, A
     return healed
 
 
+def _sweep_expired_jobs() -> None:
+    if not db.is_configured() or not JOBS_DIR.exists():
+        return
+
+    now = datetime.now(timezone.utc)
+    for job_dir in JOBS_DIR.iterdir():
+        if not job_dir.is_dir():
+            continue
+        job_id = job_dir.name
+
+        meta_path = _job_meta_path(job_id)
+        if not meta_path.exists():
+            continue
+        try:
+            meta = _read_json(meta_path)
+            created_at = datetime.fromisoformat(str(meta.get("created_at")))
+        except (JSONDecodeError, ValueError, TypeError):
+            continue
+        age_hours = (now - created_at).total_seconds() / 3600
+
+        status_path = _status_path(job_id)
+        if not status_path.exists():
+            continue
+        try:
+            job_status = _read_json(status_path).get("status")
+        except JSONDecodeError:
+            continue
+        if job_status not in ("completed", "failed"):
+            continue  # still in progress - never sweep
+
+        rag_path = _rag_status_path(job_id)
+        if rag_path.exists():
+            try:
+                rag_status = _read_json(rag_path).get("status")
+            except JSONDecodeError:
+                rag_status = None
+            if rag_status not in ("ready", "failed"):
+                continue  # RAG ingestion still running - never delete mid-ingest
+            if age_hours < _JOB_TTL_HOURS:
+                continue
+        else:
+            if age_hours < _JOB_TTL_NO_RAG_HOURS:
+                continue
+
+        shutil.rmtree(job_dir, ignore_errors=True)
+
+
+def _persist_job_to_db(job_id: str, job_dir: Path, status: str) -> None:
+    """Upsert this job's durable record (metadata + compliance_report, if any)
+    into Postgres. No-ops when SUPABASE_SERVICE_ROLE_KEY isn't configured, so
+    local dev works unchanged without Supabase set up. Safe to call with no
+    compliance_report.json present (e.g. skip_compliance=True) - stored as
+    null and updated by a later upsert once a report exists."""
+    if not db.is_configured():
+        return
+    meta_path = _job_meta_path(job_id)
+    if not meta_path.exists():
+        return
+    meta = _read_json(meta_path)
+    user_id = meta.get("user_id")
+    if not user_id:
+        return
+
+    report_path = job_dir / "compliance_report.json"
+    compliance_report = _read_json(report_path) if report_path.exists() else None
+
+    db.upsert_job(
+        job_id=job_id,
+        user_id=user_id,
+        filename=meta.get("filename") or "unknown.dwg",
+        status=status,
+        created_at=meta.get("created_at") or datetime.now(timezone.utc).isoformat(),
+        compliance_report=compliance_report,
+    )
+
+
 def _run_pipeline(job_id: str) -> None:
     job_dir = _job_dir(job_id)
     input_path = job_dir / "input.dwg"
@@ -363,12 +454,14 @@ def _run_pipeline(job_id: str) -> None:
             if conversion_status != "completed" and not failure_reasons:
                 failure_reasons.append(f"Pipeline did not complete conversion (status={conversion_status or 'unknown'})")
             _set_status(job_id, "failed", 100, "Failed", errors=failure_reasons)
+            _persist_job_to_db(job_id, job_dir, "failed")
             return
 
         _set_status(job_id, "processing", 95, "Aggregating extracted JSON outputs")
         _collect_extracted_info(job_id, job_dir)
         _append_event(job_id, level="info", message="Extracted info JSON generated", stage="Aggregation")
         _set_status(job_id, "completed", 100, "Complete")
+        _persist_job_to_db(job_id, job_dir, "completed")
 
         # RAG ingestion — runs after pipeline completes; failure is non-fatal
         try:
@@ -392,15 +485,36 @@ def _run_pipeline(job_id: str) -> None:
 
     except Exception as exc:  # noqa: BLE001
         _set_status(job_id, "failed", 100, "Failed", errors=[str(exc)])
+        _persist_job_to_db(job_id, job_dir, "failed")
 
 
 @router.get("/jobs")
 def list_jobs(user: dict = Depends(get_current_user)) -> Dict[str, Any]:
     """This user's previous scans, newest first - powers the Documents page's scan
-    history list. Scoped to job_meta.json's user_id (see /upload); jobs uploaded
-    before that tracking existed have no meta file and are skipped rather than
-    shown with ambiguous/unknown ownership."""
+    history list. Backed by Postgres (durable across the data/jobs/ TTL sweep)
+    when SUPABASE_SERVICE_ROLE_KEY is configured; falls back to scanning
+    job_meta.json files on disk otherwise (local dev without Supabase set up).
+    Scoped to the job's user_id; jobs uploaded before that tracking existed
+    have no meta file/row and are skipped rather than shown with ambiguous
+    ownership."""
     user_id = user.get("sub")
+
+    if db.is_configured():
+        rows = db.list_jobs(user_id)
+        return {
+            "scans": [
+                {
+                    "job_id": row["job_id"],
+                    "filename": row.get("filename") or "unknown.dwg",
+                    "created_at": row.get("created_at"),
+                    "status": row.get("status", "unknown"),
+                    "progress": 100 if row.get("status") in ("completed", "failed") else 0,
+                    "has_compliance_report": row.get("compliance_report") is not None,
+                }
+                for row in rows
+            ]
+        }
+
     scans: list[Dict[str, Any]] = []
 
     if JOBS_DIR.exists():
@@ -438,6 +552,8 @@ def list_jobs(user: dict = Depends(get_current_user)) -> Dict[str, Any]:
 
 @router.post("/upload", response_model=UploadResponse)
 async def upload(file: UploadFile = File(...), user: dict = Depends(get_current_user)) -> UploadResponse:
+    _sweep_expired_jobs()
+
     filename = file.filename or ""
     if not filename.lower().endswith(".dwg"):
         raise HTTPException(status_code=400, detail="Only .dwg files are supported")
@@ -470,6 +586,7 @@ async def upload(file: UploadFile = File(...), user: dict = Depends(get_current_
 
     _set_status(job_id, "uploaded", 0, "Uploading")
     _append_event(job_id, level="info", message=f"Uploaded file: {filename}", stage="Upload", details={"filename": filename})
+    _persist_job_to_db(job_id, job_dir, "uploaded")
     return UploadResponse(job_id=job_id, status="uploaded")
 
 
@@ -485,6 +602,7 @@ def process(job_id: str, background_tasks: BackgroundTasks, user: dict = Depends
 
     _set_status(job_id, "processing", 10, "Uploading")
     _append_event(job_id, level="info", message="Process request accepted", stage="Queue")
+    _persist_job_to_db(job_id, job_dir, "processing")
     background_tasks.add_task(_run_pipeline, job_id)
     return ProcessResponse(job_id=job_id, status="processing")
 
@@ -703,8 +821,8 @@ _RAW_ARTIFACTS = {
 }
 
 
-@router.get("/results/{job_id}/raw/{artifact}")
-def results_raw(job_id: str, artifact: str, user: dict = Depends(get_current_user)) -> FileResponse:
+@router.get("/results/{job_id}/raw/{artifact}", response_model=None)
+def results_raw(job_id: str, artifact: str, user: dict = Depends(get_current_user)) -> FileResponse | JSONResponse:
     """Serve a single job artifact's full JSON content, streamed from disk.
 
     Kept separate from GET /results so the frontend only pays the cost of
@@ -716,10 +834,19 @@ def results_raw(job_id: str, artifact: str, user: dict = Depends(get_current_use
 
     job_dir = _job_dir(job_id)
     path = job_dir / _RAW_ARTIFACTS[artifact]
-    if not job_dir.exists() or not path.exists():
-        raise HTTPException(status_code=404, detail="Artifact not found")
+    if job_dir.exists() and path.exists():
+        return FileResponse(path, media_type="application/json")
 
-    return FileResponse(path, media_type="application/json")
+    # data/jobs/{job_id}/ is temporary scratch space (see TTL sweep in /upload) -
+    # once it's been cleaned up, the compliance_report is only available from
+    # its durable Postgres copy (see _persist_job_to_db). Every other artifact
+    # is intentionally NOT persisted anywhere and is simply gone after cleanup.
+    if artifact == "compliance_report" and db.is_configured():
+        report = db.get_compliance_report(job_id, user.get("sub"))
+        if report is not None:
+            return JSONResponse(report)
+
+    raise HTTPException(status_code=404, detail="Artifact not found")
 
 
 @router.get("/events/{job_id}", response_model=EventLogResponse)
@@ -750,7 +877,7 @@ def rag_status(job_id: str) -> RAGStatusResponse:
 
 
 @router.post("/chat/{job_id}", response_model=ChatResponse)
-def chat(job_id: str, request: ChatRequest) -> ChatResponse:
+def chat(job_id: str, request: ChatRequest, user: dict = Depends(get_current_user)) -> ChatResponse:
     job_dir = _job_dir(job_id)
     if not job_dir.exists():
         raise HTTPException(status_code=404, detail="Job not found")
@@ -780,11 +907,30 @@ def chat(job_id: str, request: ChatRequest) -> ChatResponse:
         )
         for s in result["sources"]
     ]
+
+    user_id = user.get("sub")
+    if db.is_configured() and user_id:
+        db.append_chat_message(job_id, user_id, "user", request.message)
+        db.append_chat_message(job_id, user_id, "assistant", result["answer"])
+
     return ChatResponse(
         job_id=job_id,
         answer=result["answer"],
         sources=sources,
         model=result["model"],
+    )
+
+
+@router.get("/chat/{job_id}/history", response_model=ChatHistoryResponse)
+def chat_history(job_id: str, user: dict = Depends(get_current_user)) -> ChatHistoryResponse:
+    """Persisted chat turns for this job, oldest first - lets the frontend
+    rehydrate a conversation on reopen instead of starting empty. Empty list
+    (not 404) when Postgres isn't configured or no messages exist yet."""
+    user_id = user.get("sub")
+    rows = db.get_chat_history(job_id, user_id) if db.is_configured() and user_id else []
+    return ChatHistoryResponse(
+        job_id=job_id,
+        messages=[ChatMessage(role=row["role"], content=row["content"]) for row in rows],
     )
 
 
