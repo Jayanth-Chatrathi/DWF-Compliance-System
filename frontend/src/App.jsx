@@ -8,6 +8,7 @@ import { supabase } from "./supabaseClient";
 import AuthForm from "./components/AuthForm";
 import ResetPasswordForm from "./components/ResetPasswordForm";
 import ProcessingStatus from "./components/ProcessingStatus";
+import AmbientBackground from "./components/AmbientBackground";
 
 const FAQ_DOCS_URL = import.meta.env.VITE_FAQ_DOCS_URL || "http://localhost:8001";
 
@@ -664,13 +665,7 @@ function App() {
   if (showBootLanding && !authIntent) {
     return (
       <div className="app-shell landing-shell">
-        <div className="ambient-bg" aria-hidden="true">
-          <div className="blob blob-a" />
-          <div className="blob blob-b" />
-          <div className="blob blob-c" />
-          <div className="blob blob-d" />
-          <div className="grid-overlay" />
-        </div>
+        <AmbientBackground variant="full" />
         {renderLandingPage()}
       </div>
     );
@@ -679,11 +674,7 @@ function App() {
   if (!session) {
     return (
       <div className="app-shell auth-shell">
-        <div className="ambient-bg" aria-hidden="true">
-          <div className="blob blob-a" />
-          <div className="blob blob-b" />
-          <div className="grid-overlay" />
-        </div>
+        <AmbientBackground variant="compact" />
         <AuthForm />
       </div>
     );
@@ -692,11 +683,7 @@ function App() {
   if (isRecovery) {
     return (
       <div className="app-shell auth-shell">
-        <div className="ambient-bg" aria-hidden="true">
-          <div className="blob blob-a" />
-          <div className="blob blob-b" />
-          <div className="grid-overlay" />
-        </div>
+        <AmbientBackground variant="compact" />
         <ResetPasswordForm onDone={() => setIsRecovery(false)} />
       </div>
     );
@@ -705,13 +692,7 @@ function App() {
   /* ── App Shell ── */
   return (
     <div className="app-shell">
-      <div className="ambient-bg" aria-hidden="true">
-        <div className="blob blob-a" />
-        <div className="blob blob-b" />
-        <div className="blob blob-c" />
-        <div className="blob blob-d" />
-        <div className="grid-overlay" />
-      </div>
+      <AmbientBackground variant="full" />
 
       {/* ── Mobile drawer ── */}
       {menuOpen && (
