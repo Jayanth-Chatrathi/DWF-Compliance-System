@@ -330,9 +330,12 @@ body {
   color: var(--primary-light);
   animation: caretBlink 1s steps(1) infinite;
   font-weight: 300;
-  will-change: opacity;
-  backface-visibility: hidden;
-  transform: translateZ(0);
+  /*
+   * No forced layer promotion here (no will-change/backface-visibility/
+   * translateZ(0)) — that combination next to the animated gradient-clipped
+   * headline text is the same NVIDIA compositor tile-invalidation trigger
+   * fixed on the ambient background; a plain opacity blink doesn't need it.
+   */
 }
 
 .landing-subtitle {
