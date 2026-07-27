@@ -166,17 +166,6 @@ body {
   to   { opacity: 1; transform: translateY(0) scale(1); }
 }
 
-@keyframes glowPulse {
-  0%, 100% { opacity: 0.6; }
-  50%       { opacity: 1; }
-}
-
-@keyframes gradientShift {
-  0%   { background-position: 0% 50%; }
-  50%  { background-position: 100% 50%; }
-  100% { background-position: 0% 50%; }
-}
-
 @keyframes shimmerPass {
   0%   { transform: translateX(-150%) skewX(-20deg); }
   100% { transform: translateX(250%) skewX(-20deg); }
@@ -245,6 +234,65 @@ body {
   opacity: 0.5;
 }
 
+/* Welcome-page video b-roll background — see <VideoBackground>. */
+.video-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: #08060f;
+}
+
+.video-bg-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* Slight bokeh-style softness — a static filter on a plain <video>
+     (no CSS transform animation involved) doesn't trigger the NVIDIA
+     compositor flicker the ambient blobs had. */
+  filter: blur(1.5px);
+  transform: scale(1.01);
+}
+
+.video-bg-tag {
+  position: absolute;
+  bottom: clamp(16px, 3vw, 28px);
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(10, 8, 24, 0.45);
+  border: 1px solid rgba(255,255,255,0.14);
+  backdrop-filter: blur(8px);
+  color: rgba(255,255,255,0.92);
+  font-size: 0.78rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.video-bg-tag-time { left: clamp(16px, 3vw, 28px); font-variant-numeric: tabular-nums; }
+.video-bg-tag-city { right: clamp(16px, 3vw, 28px); }
+.video-bg-tag-muted { opacity: 0.65; margin-left: 2px; }
+
+/* "Flying through a tunnel" transition, played once on Start a Scan.
+   Canvas-rendered by <WarpTransition> — see that file for why. */
+.warp-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  pointer-events: none;
+  background: #08061a;
+}
+
+.warp-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
 /* ── 5. App Shell ─────────────────────────────────────────────── */
 .app-shell {
   position: relative;
@@ -271,6 +319,34 @@ body {
   padding: clamp(24px, 4vw, 64px);
 }
 
+.landing-theme-toggle {
+  position: absolute;
+  top: clamp(16px, 3vw, 28px);
+  right: clamp(16px, 3vw, 28px);
+  z-index: 2;
+  width: 42px;
+  height: 42px;
+  /* Solid (not translucent) so it reads clearly against any clip —
+     a glass pill was blending into bright sky/water shots. Bright
+     high-contrast ring + larger icon so it stays legible either. */
+  background: #0a0918;
+  border: 2px solid rgba(255,255,255,0.55);
+  color: #fbbf24;
+  box-shadow: 0 4px 18px rgba(0,0,0,0.55), 0 0 0 3px rgba(0,0,0,0.25);
+}
+
+.landing-theme-toggle svg {
+  width: 19px;
+  height: 19px;
+}
+
+.landing-theme-toggle:hover {
+  background: #1a1638;
+  border-color: #ffffff;
+  color: #fcd34d;
+  transform: scale(1.08);
+}
+
 .landing-full {
   display: grid;
   align-content: center;
@@ -279,25 +355,6 @@ body {
   text-align: center;
   width: 100%;
   min-height: min(92dvh, 960px);
-}
-
-.landing-kicker {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 18px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-hover);
-  background: var(--surface);
-  backdrop-filter: blur(16px);
-  color: var(--primary);
-  font-size: 0.71rem;
-  font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  margin: 0;
-  animation: popIn 600ms var(--spring) both;
-  box-shadow: var(--shadow);
 }
 
 .welcome-dynamic {
@@ -314,17 +371,14 @@ body {
    */
   line-height: 1.02;
   letter-spacing: -0.04em;
-  background: linear-gradient(120deg, var(--primary-dark) 0%, var(--primary) 35%, var(--primary-light) 60%, #c084fc 85%, #f472b6 100%);
-  background-size: 300% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: revealUp 700ms 200ms var(--easing) both, gradientShift 7s ease 900ms infinite;
+  animation: revealUp 700ms 200ms var(--easing) both;
+  color: #fff;
+  text-shadow: 0 4px 28px rgba(0,0,0,0.5), 0 1px 4px rgba(0,0,0,0.55);
 }
 
 .welcome-dynamic::after {
   content: "|";
-  color: var(--primary-light);
+  color: #fff;
   animation: caretBlink 1s steps(1) infinite;
   font-weight: 300;
   /*
@@ -338,8 +392,8 @@ body {
 .landing-subtitle {
   margin: 0;
   max-width: 480px;
-  color: var(--text);
-  opacity: 0.72;
+  color: rgba(255,255,255,0.88);
+  text-shadow: 0 2px 14px rgba(0,0,0,0.5), 0 1px 2px rgba(0,0,0,0.6);
   font-size: clamp(0.95rem, 1.6vw, 1.1rem);
   font-weight: 400;
   animation: revealUp 700ms 350ms var(--easing) both;

@@ -56,6 +56,11 @@ logs/
 # Generated documentation (keep docs/ folder, exclude generated reports)
 docs/archived/
 
+# Welcome-page background b-roll (large binaries, not committed — actual
+# clips live in /videos/, served locally via the frontend/public/videos
+# symlink, which is tracked — see frontend/src/videoManifest.js)
+/videos/
+
 # IDE/OS noise
 Thumbs.db
 Desktop.ini

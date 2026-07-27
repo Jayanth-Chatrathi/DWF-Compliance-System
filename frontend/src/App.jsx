@@ -10,6 +10,8 @@ import AuthForm from "./components/AuthForm";
 import ResetPasswordForm from "./components/ResetPasswordForm";
 import ProcessingStatus from "./components/ProcessingStatus";
 import AmbientBackground from "./components/AmbientBackground";
+import VideoBackground from "./components/VideoBackground";
+import WarpTransition, { WARP_DURATION_MS } from "./components/WarpTransition";
 
 const FAQ_DOCS_URL = import.meta.env.VITE_FAQ_DOCS_URL || "http://localhost:8001";
 
@@ -175,6 +177,7 @@ function App() {
   const [isRecovery, setIsRecovery]         = useState(false);
   const [authLoading, setAuthLoading]       = useState(true);
   const [authIntent, setAuthIntent]         = useState(false);
+  const [warping, setWarping]               = useState(false);
 
   const [menuOpen, setMenuOpen]             = useState(false);
   const [ragStatus, setRagStatus]           = useState({ status: "not_started", chunk_count: 0 });
@@ -248,7 +251,13 @@ function App() {
 
   useEffect(() => {
     const saved = window.localStorage.getItem("dwf_ui_theme");
-    if (saved === "light" || saved === "dark") setTheme(saved);
+    if (saved === "light" || saved === "dark") {
+      setTheme(saved);
+    } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+      // No explicit user choice yet — follow the OS/browser preference
+      // instead of always defaulting to dark.
+      setTheme("light");
+    }
 
     // One-time cleanup: this used to be where the landing page's stale-name bug
     // came from (see deriveFirstNameFromSession) - drop it so it doesn't linger.
@@ -602,6 +611,14 @@ function App() {
   function renderLandingPage() {
     return (
       <main className="landing-screen reveal-card" style={{ "--delay": "0ms" }}>
+        <button
+          type="button"
+          className="topnav-action-btn landing-theme-toggle"
+          onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
+          aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+        >
+          {theme === "dark" ? <IconMoon /> : <IconSun />}
+        </button>
         <section className="landing-full">
           <h2 className="welcome-dynamic" aria-live="polite">{welcomeText}</h2>
           <p className="landing-subtitle">Automated CAD compliance at your fingertips. Upload a DWG, extract entities, query your design.</p>
@@ -609,14 +626,7 @@ function App() {
             <button
               type="button"
               className="btn btn-primary btn-lg"
-              onClick={() => {
-                if (session) {
-                  setShowBootLanding(false);
-                  setActivePage(PAGES.HOME);
-                } else {
-                  setAuthIntent(true);
-                }
-              }}
+              onClick={handleStartScanClick}
             >
               Start a Scan
             </button>
@@ -633,42 +643,61 @@ function App() {
     return renderHomePage();
   }
 
-  if (authLoading) {
-    return <div className="app-shell">Loading...</div>;
+  // Start a Scan plays a brief warp-tunnel transition before actually
+  // switching screens — the real navigation happens at the animation's
+  // midpoint (still fully covered by the overlay), not on click.
+  function goToScanEntryPoint() {
+    if (session) {
+      setShowBootLanding(false);
+      setActivePage(PAGES.HOME);
+    } else {
+      setAuthIntent(true);
+    }
   }
 
-  // The welcome page is public and always shown first, regardless of auth
-  // state — "Start a Scan" is the single entry point that then branches to
-  // sign-in/sign-up (authIntent) or straight to the dashboard.
-  if (showBootLanding && !authIntent) {
+  function handleStartScanClick() {
+    if (warping) return;
+    setWarping(true);
+    window.setTimeout(() => setWarping(false), WARP_DURATION_MS + 100);
+  }
+
+  function renderShell() {
+    if (authLoading) {
+      return <div className="app-shell">Loading...</div>;
+    }
+
+    // The welcome page is public and always shown first, regardless of auth
+    // state — "Start a Scan" is the single entry point that then branches to
+    // sign-in/sign-up (authIntent) or straight to the dashboard.
+    if (showBootLanding && !authIntent) {
+      return (
+        <div className="app-shell landing-shell">
+          <VideoBackground theme={theme} />
+          {renderLandingPage()}
+        </div>
+      );
+    }
+
+    if (!session) {
+      return (
+        <div className="app-shell auth-shell">
+          <AmbientBackground variant="compact" />
+          <AuthForm />
+        </div>
+      );
+    }
+
+    if (isRecovery) {
+      return (
+        <div className="app-shell auth-shell">
+          <AmbientBackground variant="compact" />
+          <ResetPasswordForm onDone={() => setIsRecovery(false)} />
+        </div>
+      );
+    }
+
+    /* ── App Shell ── */
     return (
-      <div className="app-shell landing-shell">
-        <AmbientBackground variant="full" />
-        {renderLandingPage()}
-      </div>
-    );
-  }
-
-  if (!session) {
-    return (
-      <div className="app-shell auth-shell">
-        <AmbientBackground variant="compact" />
-        <AuthForm />
-      </div>
-    );
-  }
-
-  if (isRecovery) {
-    return (
-      <div className="app-shell auth-shell">
-        <AmbientBackground variant="compact" />
-        <ResetPasswordForm onDone={() => setIsRecovery(false)} />
-      </div>
-    );
-  }
-
-  /* ── App Shell ── */
-  return (
     <div className="app-shell">
       <AmbientBackground variant="full" />
 
@@ -713,7 +742,7 @@ function App() {
                 className="mobile-drawer-item"
                 onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
               >
-                <span className="mobile-drawer-icon">{theme === "dark" ? <IconSun /> : <IconMoon />}</span>
+                <span className="mobile-drawer-icon">{theme === "dark" ? <IconMoon /> : <IconSun />}</span>
                 {theme === "dark" ? "Light Mode" : "Dark Mode"}
               </button>
               <button
@@ -774,7 +803,7 @@ function App() {
             onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
             aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
           >
-            {theme === "dark" ? <IconSun /> : <IconMoon />}
+            {theme === "dark" ? <IconMoon /> : <IconSun />}
           </button>
           <button
             type="button"
@@ -808,6 +837,14 @@ function App() {
         <span>{message}</span>
       </footer>
     </div>
+    );
+  }
+
+  return (
+    <>
+      {renderShell()}
+      <WarpTransition active={warping} onMidpoint={goToScanEntryPoint} />
+    </>
   );
 }
 
