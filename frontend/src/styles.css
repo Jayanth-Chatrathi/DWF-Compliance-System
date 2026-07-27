@@ -223,61 +223,64 @@ body {
   pointer-events: none;
   z-index: 0;
   overflow: hidden;
+  isolation: isolate;
 }
 
 .blob {
   position: absolute;
-  filter: blur(90px);
   border-radius: 50%;
   animation: blobDrift 24s ease-in-out infinite;
   /* Light: more visible (creates beautiful colored washes) */
   opacity: 0.22;
-  will-change: transform;
-  backface-visibility: hidden;
-  transform: translateZ(0);
 }
 
 :root[data-theme="dark"] .blob { opacity: 0.18; }
 
+/*
+ * Soft edges are baked into each radial-gradient's stops instead of using
+ * `filter: blur()`. A blurred, animated `transform` layer on NVIDIA/Chrome
+ * triggers a compositor tile-invalidation bug that flickers (not reproduced
+ * on iGPU/APU/AMD/Mac) — dropping the GPU blur pass avoids it entirely and
+ * is cheaper to paint every frame besides.
+ */
 .blob-a {
-  width: 520px;
-  height: 520px;
-  background: radial-gradient(circle, #818cf8, #6366f1);
-  left: -140px;
-  top: 80px;
+  width: 620px;
+  height: 620px;
+  background: radial-gradient(circle, #818cf8 0%, #6366f1 35%, rgba(99,102,241,0) 70%);
+  left: -190px;
+  top: 30px;
 }
 
 .blob-b {
-  width: 440px;
-  height: 440px;
-  background: radial-gradient(circle, #c084fc, #f472b6);
-  right: -100px;
-  top: 35%;
+  width: 540px;
+  height: 540px;
+  background: radial-gradient(circle, #c084fc 0%, #f472b6 35%, rgba(244,114,182,0) 70%);
+  right: -150px;
+  top: 28%;
   animation-delay: 5s;
   animation-duration: 28s;
 }
 
 .blob-c {
-  width: 380px;
-  height: 380px;
-  background: radial-gradient(circle, #38bdf8, #818cf8);
-  left: 38%;
-  bottom: -100px;
+  width: 480px;
+  height: 480px;
+  background: radial-gradient(circle, #38bdf8 0%, #818cf8 35%, rgba(129,140,248,0) 70%);
+  left: 32%;
+  bottom: -160px;
   animation-delay: 10s;
   animation-duration: 20s;
 }
 
 /* Extra light-mode blob for warmth in lower-left */
 .blob-d {
-  width: 320px;
-  height: 320px;
-  background: radial-gradient(circle, #fb923c, #f472b6);
-  left: 20%;
-  bottom: 10%;
+  width: 420px;
+  height: 420px;
+  background: radial-gradient(circle, #fb923c 0%, #f472b6 35%, rgba(244,114,182,0) 70%);
+  left: 14%;
+  bottom: 4%;
   opacity: 0.1;
   animation-delay: 14s;
   animation-duration: 26s;
-  filter: blur(100px);
 }
 
 :root[data-theme="dark"] .blob-d { opacity: 0; }
