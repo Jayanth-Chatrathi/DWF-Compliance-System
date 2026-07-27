@@ -89,73 +89,76 @@ function deriveFirstNameFromSession(session) {
   return first ? first.charAt(0).toUpperCase() + first.slice(1) : "User";
 }
 
-function estimateEta(statusData, events) {
+// Same idea as a browser/download-manager's "time remaining": track
+// (timestamp, progress%) samples since the job started and extrapolate from
+// the observed rate, rather than the old approach of parsing specific
+// internal pipeline event names (fragile - see estimateEta git history: it
+// depended entirely on per-page "Relationship benchmark statistics" events
+// that the full pipeline stopped emitting once whole-drawing relationship
+// detection was moved out of the per-page pass, so it was permanently stuck
+// on "Calculating...").
+function estimateEta(statusData, progressSamples) {
   if (statusData?.status !== "processing") return null;
-  if (!Array.isArray(events) || !events.length) {
-    return { text: "Calculating...", seconds: null, confidence: { score: 0, label: "Pending", sampleCount: 0 } };
+
+  const progress = statusData?.progress ?? 0;
+  const samples = Array.isArray(progressSamples) ? progressSamples : [];
+
+  if (progress <= 0 || samples.length < 2) {
+    return { text: "Calculating...", seconds: null, confidence: { score: 0.15, label: "Low", sampleCount: samples.length } };
+  }
+  if (progress >= 100) {
+    return { text: "Almost done", seconds: 0, confidence: { score: 1, label: "High", sampleCount: samples.length } };
   }
 
-  const benchmarkEvents = events.filter((evt) => evt?.message === "Relationship benchmark statistics");
-  const usableBenchmarks = benchmarkEvents.filter(
-    (evt) => (evt?.details?.candidate_pairs || 0) >= 100000 && (evt?.details?.engine_time_seconds || 0) > 0,
-  );
+  const first = samples[0];
+  const last = samples[samples.length - 1];
+  const totalElapsedSeconds = Math.max(0.001, (last.t - first.t) / 1000);
+  const overallRate = (last.p - first.p) / totalElapsedSeconds; // % per second
 
-  const throughputValues = usableBenchmarks.map(
-    (evt) => evt.details.candidate_pairs / evt.details.engine_time_seconds,
-  );
+  // Weight the recent window more heavily than the whole-job average (like
+  // a download manager re-estimating from recent throughput) so the ETA
+  // reacts if the pipeline speeds up or slows down partway through.
+  const windowMs = 20000;
+  const windowStart = [...samples].reverse().find((s) => last.t - s.t >= windowMs) || first;
+  const windowElapsedSeconds = Math.max(0.001, (last.t - windowStart.t) / 1000);
+  const windowRate = (last.p - windowStart.p) / windowElapsedSeconds;
 
-  if (!throughputValues.length) {
-    return { text: "Calculating...", seconds: null, confidence: { score: 0.2, label: "Low", sampleCount: 0 } };
+  const effectiveRate = windowRate > 0 ? windowRate : overallRate;
+  if (effectiveRate <= 0) {
+    return { text: "Calculating...", seconds: null, confidence: { score: 0.2, label: "Low", sampleCount: samples.length } };
   }
 
-  const avgThroughput = throughputValues.reduce((sum, v) => sum + v, 0) / throughputValues.length;
-  const avgPageSeconds = usableBenchmarks.reduce((sum, evt) => sum + evt.details.engine_time_seconds, 0) / usableBenchmarks.length;
-  const sampleCount = usableBenchmarks.length;
-
-  let latestPageBegin = null;
-  let currentRelationStart = null;
-  const relationCompletedByPage = new Set();
-
-  for (const evt of events) {
-    if (evt?.message === "Normalize directory page begin" && evt?.details?.index && evt?.details?.total) latestPageBegin = evt;
-    if (evt?.message === "Relationship detection started" && evt?.details?.page_id) currentRelationStart = evt;
-    if (evt?.message === "Relationship detection complete" && evt?.details?.page_id) relationCompletedByPage.add(evt.details.page_id);
-  }
-
-  if (!latestPageBegin) return null;
-
-  const currentIndex = latestPageBegin.details.index;
-  const totalPages = latestPageBegin.details.total;
-  let futurePages = Math.max(0, totalPages - currentIndex);
-  let remainingCurrentSeconds = 0;
-
-  if (currentRelationStart && !relationCompletedByPage.has(currentRelationStart.details.page_id)) {
-    const entityCount = currentRelationStart.details.entities || 0;
-    const estimatedPairs = (entityCount * Math.max(0, entityCount - 1)) / 2;
-    const startedAt = new Date(currentRelationStart.timestamp).getTime();
-    const elapsedSeconds = Number.isFinite(startedAt) ? Math.max(0, (Date.now() - startedAt) / 1000) : 0;
-    const processedPairs = elapsedSeconds * avgThroughput;
-    remainingCurrentSeconds = Math.max(0, (estimatedPairs - processedPairs) / avgThroughput);
-  } else {
-    futurePages += 1;
-  }
-
-  const remainingSeconds = remainingCurrentSeconds + futurePages * avgPageSeconds;
+  const remainingSeconds = (100 - progress) / effectiveRate;
   const etaAt = new Date(Date.now() + remainingSeconds * 1000);
   const etaClock = etaAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-  let confidenceScore = 0.35;
-  if (sampleCount >= 4)      confidenceScore = 0.85;
-  else if (sampleCount >= 2) confidenceScore = 0.62;
-  if (remainingCurrentSeconds > 0 && remainingCurrentSeconds < 120) confidenceScore = Math.max(0.45, confidenceScore - 0.1);
+  const rateDelta = Math.abs(windowRate - overallRate) / Math.max(overallRate, 0.001);
+  let confidenceScore = 0.4;
+  if (samples.length >= 6)      confidenceScore = 0.75;
+  else if (samples.length >= 3) confidenceScore = 0.55;
+  if (rateDelta > 0.6) confidenceScore = Math.max(0.3, confidenceScore - 0.2);
 
   const confidenceLabel = confidenceScore >= 0.75 ? "High" : confidenceScore >= 0.55 ? "Medium" : "Low";
 
   return {
     text: `${formatEtaDuration(remainingSeconds)} (ETA ${etaClock})`,
     seconds: remainingSeconds,
-    confidence: { score: confidenceScore, label: confidenceLabel, sampleCount },
+    confidence: { score: confidenceScore, label: confidenceLabel, sampleCount: samples.length },
   };
+}
+
+// Isolated so its 0.5s blink tick only re-renders this one span, not the
+// whole App tree (which used to happen when the interval lived in App's own
+// state - visibly sluggish on heavier pages like the video background/chat).
+function BlinkingCaret() {
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    const blink = window.setInterval(() => setVisible((v) => !v), 500);
+    return () => window.clearInterval(blink);
+  }, []);
+  return (
+    <span className="welcome-caret" style={{ opacity: visible ? 1 : 0 }}>|</span>
+  );
 }
 
 function App() {
@@ -165,7 +168,6 @@ function App() {
   const [selectedScanId, setSelectedScanId] = useState(null);
   const [theme, setTheme]                   = useState("dark");
   const [welcomeText, setWelcomeText]       = useState(`${GREETINGS[0]} User`);
-  const [caretVisible, setCaretVisible]     = useState(true);
   const [selectedFile, setSelectedFile]     = useState(null);
   const [jobId, setJobId]                   = useState("");
   const [statusData, setStatusData]         = useState({ status: "idle", progress: 0, stage: "Uploading", errors: [] });
@@ -187,11 +189,12 @@ function App() {
   const [chatLoading, setChatLoading]       = useState(false);
   const [expandedSources, setExpandedSources] = useState(new Set());
 
-  const pollRef          = useRef(null);
-  const lastEventSeqRef  = useRef(0);
-  const pollInFlightRef  = useRef(false);
-  const ragPollRef       = useRef(null);
-  const chatBottomRef    = useRef(null);
+  const pollRef             = useRef(null);
+  const lastEventSeqRef     = useRef(0);
+  const pollInFlightRef     = useRef(false);
+  const ragPollRef          = useRef(null);
+  const chatBottomRef       = useRef(null);
+  const progressSamplesRef  = useRef([]);
 
   useEffect(() => () => {
     if (pollRef.current)    clearInterval(pollRef.current);
@@ -301,15 +304,6 @@ function App() {
     return () => window.clearInterval(tick);
   }, [firstName]);
 
-  // The caret used to be a pure-CSS ::after animation, but on some GPUs that
-  // ran alongside the gradient-clipped headline text caused rapid, erratic
-  // flicker (compositor tile-invalidation). Driving the blink from a fixed
-  // 0.5s JS interval instead gives it a steady, predictable refresh rate.
-  useEffect(() => {
-    const blink = window.setInterval(() => setCaretVisible((v) => !v), 500);
-    return () => window.clearInterval(blink);
-  }, []);
-
   async function uploadFile(file) {
     const form = new FormData();
     form.append("file", file);
@@ -348,6 +342,7 @@ function App() {
     if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
     pollInFlightRef.current = false;
     setBusy(true); setMessage(""); setResults(null); setEvents([]); lastEventSeqRef.current = 0;
+    progressSamplesRef.current = [];
 
     try {
       const uploaded = await uploadFile(selectedFile);
@@ -355,6 +350,7 @@ function App() {
       setStatusData({ status: "uploaded", progress: 0, stage: "Uploading", errors: [] });
       await startProcessing(uploaded.job_id);
       setStatusData({ status: "processing", progress: 10, stage: "Uploading", errors: [] });
+      progressSamplesRef.current.push({ t: Date.now(), p: 10 });
       setMessage("Pipeline started.");
 
       pollRef.current = setInterval(async () => {
@@ -363,6 +359,10 @@ function App() {
         try {
           const status = await pollStatus(uploaded.job_id);
           setStatusData(status);
+          // Keep a rolling window of recent samples - matches the small,
+          // fixed lookback estimateEta uses, no unbounded growth on long jobs.
+          progressSamplesRef.current.push({ t: Date.now(), p: status.progress ?? 0 });
+          if (progressSamplesRef.current.length > 60) progressSamplesRef.current.shift();
 
           const eventPayload = await fetchEvents(uploaded.job_id, lastEventSeqRef.current);
           if (eventPayload?.events?.length) {
@@ -405,7 +405,7 @@ function App() {
     }
   };
 
-  const eta = estimateEta(statusData, events);
+  const eta = estimateEta(statusData, progressSamplesRef.current);
 
   /* ── Page Renderers ── */
 
@@ -632,7 +632,7 @@ function App() {
         <section className="landing-full">
           <h2 className="welcome-dynamic" aria-live="polite">
             {welcomeText}
-            <span className="welcome-caret" style={{ opacity: caretVisible ? 1 : 0 }}>|</span>
+            <BlinkingCaret />
           </h2>
           <p className="landing-subtitle">Automated CAD compliance at your fingertips. Upload a DWG, extract entities, query your design.</p>
           <div className="landing-actions">
