@@ -72,6 +72,15 @@ installed separately on every machine running the backend.
   none matches). For the same reason the drawing's own plot-number detection is only a *candidate
   list*: the certificate is authoritative and `compliance/plot_engine.py` reconciles against it.
 
+**Concurrency, added 2026-07-28.** `extract_rules`'s Gemini OCR calls (`guidelines/extractor.py`)
+run in a `ThreadPoolExecutor` (`DWG_OCR_WORKERS`, default 4), not a serial loop — each certificate
+raster is an independent network call, so cache misses for a multi-certificate drawing are fetched
+concurrently rather than one at a time. Cache/seed hits are still resolved synchronously first
+(cheap local hashing); only live extraction calls are parallelized, and results are reassembled in
+original raster order before selection so `_select_plot_certificate`'s "first match wins"
+tiebreaking is unaffected by completion order. `read_drawing`/`parse_design` (the two graph nodes
+above) remain sequential by design, not parallelized — see `flow/graph.py`'s docstring.
+
 ## 1. Ingestion (DWG, no conversion step)
 
 - `POST /upload` accepts a `.dwg` file, saved as `data/jobs/{job_id}/input.dwg`.

@@ -585,3 +585,28 @@ Filed GitHub issue #8 (user-story format, matching issue #5's convention) docume
 retrospectively with acceptance criteria checked off. Updated `wiki/index.md` (new top banner),
 `wiki/pipeline.md` (new subsection at the end of section 5), and `wiki/project-status.md` (new
 bullet in the "Verified directly against code (2026-07-28)" section).
+
+## [2026-07-28] ingest | Parallel Gemini OCR in guidelines/extractor.py
+
+Prompted by "are we already using multithreaded performance for the pipeline? can we have it be
+async or run in parallel?" Investigated the concurrency model end to end: `/process/{job_id}` was
+already concurrent *across* jobs (FastAPI `BackgroundTasks` on a sync handler runs via Starlette's
+threadpool dispatch), and `geometry/normalizer.py` already parallelizes multi-page normalization
+with a `ProcessPoolExecutor`. Within a single compliance-flow run, though, `guidelines/extractor.py`
+read every certificate raster's Gemini OCR result in a plain sequential `for` loop — pure I/O-bound
+network calls with no dependency between rasters.
+
+Changed `extract_planning_rules` to resolve cache/seed hits synchronously first (cheap local
+hashing), then fire only the live-extraction cache misses through a `ThreadPoolExecutor`
+(`DWG_OCR_WORKERS`, default 4, read via `envvars.getenv` following the same pattern as
+`DWG_NORMALIZE_WORKERS`). Results are reassembled in original raster order (not completion order)
+before certificate selection, since `_select_plot_certificate`'s "first match wins" tiebreaking and
+`conditions[0]` both depend on raster order, not arrival order. Added
+`TestLiveExtractionConcurrency` in `tests/test_guideline_extractor.py`, mocking `_live_extract` with
+a 0.2s sleep per call across 3 rasters and asserting total wall time stays under 0.5s (would be
+>=0.6s serial). 179 passed / 1 skipped (up from 178 — the new test).
+
+Left `flow/graph.py`'s `read_drawing`/`parse_design` sequential as-is; its own docstring already
+documents this as a known, deliberately-not-taken parallelization opportunity (kept sequential for
+deterministic ordering), and it's a much smaller win than the OCR loop. Updated `wiki/pipeline.md`
+section 0 with a new "Concurrency, added 2026-07-28" paragraph.

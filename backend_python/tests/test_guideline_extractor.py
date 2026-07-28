@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from guidelines.extractor import GuidelineExtractionError, extract_planning_rules
 
@@ -101,6 +103,45 @@ class TestZoneTransliteration(unittest.TestCase):
             rules = extract_planning_rules([plot, conditions], backend="cache", cache_dir=certs.cache)
 
         self.assertEqual(rules.plot.zone, "مزرعة")
+
+
+class TestLiveExtractionConcurrency(unittest.TestCase):
+    """Cache misses on a live backend are OCR'd concurrently, not one raster at a time."""
+
+    def test_live_extraction_runs_certificates_in_parallel(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            certs = _Certificates(Path(tmp))
+            # No cache entries written -- every raster is a cache miss, forcing _live_extract calls.
+            neighbour = certs.dir / "neighbour.png"
+            neighbour.write_bytes(b"neighbour-bytes")
+            subject = certs.dir / "subject.png"
+            subject.write_bytes(b"subject-bytes")
+            conditions = certs.dir / "conditions.png"
+            conditions.write_bytes(b"conditions-bytes")
+
+            fixtures = {
+                str(neighbour): {"kind": "plot_certificate", "fields": {"plot_no": "9966", "area_sqm": 1290.0}},
+                str(subject): {"kind": "plot_certificate", "fields": {"plot_no": "9903", "area_sqm": 645.0}},
+                str(conditions): {"kind": "planning_conditions", "fields": {"plot_no": "9903", "height_code": "G+M+1"}},
+            }
+
+            def fake_live_extract(image, backend, cache_dir):
+                time.sleep(0.2)  # stands in for a slow network OCR call
+                return fixtures[str(image)]
+
+            with patch("guidelines.extractor._live_extract", side_effect=fake_live_extract):
+                started = time.monotonic()
+                rules = extract_planning_rules(
+                    [neighbour, subject, conditions], backend="gemini", cache_dir=certs.cache
+                )
+                elapsed = time.monotonic() - started
+
+        # Three 0.2s calls run one-at-a-time would take >= 0.6s; run concurrently they should
+        # finish in well under that, close to a single call's latency.
+        self.assertLess(elapsed, 0.5)
+        # Selection/ordering behaviour must be unaffected by completion order.
+        self.assertEqual(rules.plot.plot_no, "9903")
+        self.assertEqual(rules.plot.area_sqm, 645.0)
 
 
 if __name__ == "__main__":

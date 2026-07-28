@@ -20,8 +20,11 @@ import hashlib
 import json
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Optional
+
+from envvars import getenv
 
 from .models import PlanningRules, PlotInfo
 
@@ -29,6 +32,7 @@ LOGGER = logging.getLogger(__name__)
 
 SEED_DIR = Path(__file__).parent / "seeded"
 _SUPPORTED_BACKENDS = ("cache", "gemini", "openai", "anthropic", "tesseract")
+_DEFAULT_OCR_WORKERS = 4  # a DWG embeds at most a handful of certificates; no need for more
 
 
 class GuidelineExtractionError(RuntimeError):
@@ -126,17 +130,30 @@ def extract_planning_rules(
     # Live backends ignore committed seeds (they should actually run), but still reuse the runtime
     # cache so repeated runs make no API calls. The offline 'cache' backend uses the seeds.
     use_seeds = backend == "cache"
-    rasters = list(rasters)
+    rasters = [Path(r) for r in rasters]
+
+    # Hashing/cache lookups are cheap and local; only the live extraction calls (network I/O) are
+    # worth parallelizing. Resolve cache hits first, then fire off the misses concurrently — each
+    # certificate is independent (see _select_plot_certificate for why all must still be collected
+    # before any is chosen), so there is no correctness reason to read them one at a time.
+    shas = [_sha256(raster) for raster in rasters]
+    entries: List[Optional[dict]] = [_load_entry(sha, cache_dir, use_seeds) for sha in shas]
+
+    if backend != "cache":
+        pending = [i for i, entry in enumerate(entries) if entry is None]
+        if pending:
+            workers = min(len(pending), int(getenv("DWG_OCR_WORKERS", "") or _DEFAULT_OCR_WORKERS))
+            with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+                results = pool.map(lambda i: _live_extract(rasters[i], backend, cache_dir), pending)
+                for i, entry in zip(pending, results):
+                    entries[i] = entry
+
     # Every certificate is collected before any is chosen. A DWG routinely embeds the certificates
     # of the *neighbouring* plots as well as the subject plot's, so "first plot certificate seen"
-    # is not good enough — see _select_plot_certificate.
+    # is not good enough — see _select_plot_certificate. Iterating in original raster order (not
+    # completion order) keeps the "first match wins" tiebreakers deterministic.
     candidates: List[dict] = []
-    for raster in rasters:
-        raster = Path(raster)
-        sha = _sha256(raster)
-        entry = _load_entry(sha, cache_dir, use_seeds)
-        if entry is None and backend != "cache":
-            entry = _live_extract(raster, backend, cache_dir)
+    for raster, sha, entry in zip(rasters, shas, entries):
         if not entry:
             continue
         kind = entry.get("kind")
