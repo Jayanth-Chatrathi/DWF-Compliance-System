@@ -1,29 +1,33 @@
 import { useEffect, useState } from "react";
-import ReactJson from "react-json-view";
 import api from "../apiClient";
 
 function ScanDetail({ jobId, onBack }) {
-  const [report, setReport] = useState({ loading: true, error: null, data: null });
+  const [report, setReport] = useState({ loading: true, error: null, pdfUrl: null });
 
   useEffect(() => {
     let cancelled = false;
-    setReport({ loading: true, error: null, data: null });
+    let objectUrl = null;
+    setReport({ loading: true, error: null, pdfUrl: null });
 
     api
-      .get(`/results/${jobId}/raw/compliance_report`)
-      .then(({ data }) => { if (!cancelled) setReport({ loading: false, error: null, data }); })
+      .get(`/results/${jobId}/raw/compliance_report_pdf`, { responseType: "blob" })
+      .then(({ data }) => {
+        if (cancelled) return;
+        objectUrl = window.URL.createObjectURL(data);
+        setReport({ loading: false, error: null, pdfUrl: objectUrl });
+      })
       .catch((err) => {
         if (!cancelled) {
-          setReport({ loading: false, error: err?.response?.data?.detail || "Compliance report not available for this scan.", data: null });
+          setReport({ loading: false, error: err?.response?.data?.detail || "Compliance report not available for this scan.", pdfUrl: null });
         }
       });
 
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      if (objectUrl) window.URL.revokeObjectURL(objectUrl);
+    };
   }, [jobId]);
 
-  // The rendered PDF is the report as a municipal reviewer would read it; the JSON tree below
-  // is the same findings with their evidence and confidences. Fetched via the authenticated
-  // client rather than a plain link, since the artifact endpoint requires the bearer token.
   function downloadPdf() {
     api
       .get(`/results/${jobId}/raw/compliance_report_pdf`, { responseType: "blob" })
@@ -59,17 +63,7 @@ function ScanDetail({ jobId, onBack }) {
           ) : report.error ? (
             <p className="muted" style={{ fontSize: "0.82rem" }}>{report.error}</p>
           ) : (
-            <div className="json-wrap">
-              <ReactJson
-                src={report.data || {}}
-                name={false}
-                collapsed={2}
-                enableClipboard={false}
-                displayObjectSize={true}
-                displayDataTypes={false}
-                theme="bright:inverted"
-              />
-            </div>
+            <iframe title="Compliance Report PDF" src={report.pdfUrl} className="pdf-frame" />
           )}
         </section>
       </div>

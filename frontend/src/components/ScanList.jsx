@@ -55,7 +55,10 @@ function ScanList({ onSelect }) {
             onClick={() => clickable && onSelect(scan.job_id)}
             disabled={!clickable}
           >
-            <span className="doc-name">{scan.filename}</span>
+            <span className="doc-name-row">
+              <span className="doc-name">{scan.filename}</span>
+              <span className="doc-jobid">{scan.job_id}</span>
+            </span>
             <span className="doc-path">{formatTimestamp(scan.created_at)}</span>
             <span className={`progress-pill pill-${scan.status}`} style={{ justifySelf: "start" }}>
               {STATUS_LABELS[scan.status] || scan.status}
