@@ -156,3 +156,74 @@ fixture in this repo to validate that kind of change against; flagged as a possi
 attempted. Full 160-test suite passes unchanged. Updated `wiki/pipeline.md` (extended the section 3
 relation-graph-fix note with this determinism fix and the evaluator optimization). No source files in
 `docs/archived/` or root guides touched (already deleted).
+
+## [2026-07-28] ingest | Account-wide Postgres persistence + chat history sidebar UI
+
+Implemented on branch `feature/account-persistence` (not yet merged to `main`), scoped down from an
+earlier "persist everything" idea to just the compliance report: user confirmed only
+`compliance_report.json` needs durable cross-session storage (small, a few KB) since RAG/Weaviate
+already durably stores the rest of a job's searchable content, and raw pipeline artifacts can stay
+ephemeral local scratch files. Added `db/migrations/0001_jobs_chat_persistence.sql` (`dwf_jobs`,
+`dwf_chat_messages` tables + RLS policies, `auth.uid() = user_id`) and `api/db.py` (service-role
+`supabase-py` client wrapper, no-ops when `SUPABASE_SERVICE_ROLE_KEY` unset so filesystem-only local
+dev still works). Wired into `api/routes.py`: `_persist_job_to_db()` called on upload/process-start/
+complete/fail; `GET /jobs` reads from Postgres when configured, falls back to the original
+`job_meta.json` filesystem scan otherwise; `GET /results/{job_id}/raw/compliance_report` falls back to
+Postgres if the local file was already swept; new `GET /chat/{job_id}/history` endpoint; `POST
+/chat/{job_id}` (previously unauthenticated — a real pre-existing bug, fixed here) now persists each
+turn via `db.append_chat_message`. Added `_sweep_expired_jobs()`, a TTL cleanup for `data/jobs/
+{job_id}/` scratch directories (default 24h after terminal status + completed RAG ingestion, 3x longer
+for jobs with no RAG status at all, as a safety net for pre-RAG-era jobs) - only runs when Postgres
+persistence is configured, so nothing is deleted without a durable copy of the compliance report first.
+
+Named the tables `dwf_jobs`/`dwf_chat_messages` rather than `jobs`/`chat_messages` after discovering
+(via `information_schema.columns`, `pg_policies`, `pg_constraint` introspection queries in the Supabase
+SQL editor) that a `jobs` table already existed in the shared Supabase project, owned by a teammate's
+org-scoped auth system (`org_id uuid not null` with a FK, RLS via `auth_user_org_ids()`) - this
+backend has no org-membership resolution logic, so extending that table wasn't safe to do blind.
+Parallel table now, with an explicit plan to migrate into the unified `jobs` table once org_id
+assignment for DWF uploads is resolved with whoever owns that system - not yet confirmed as of this
+entry.
+
+Frontend: added `frontend/src/components/ChatJobList.jsx`, a sidebar on the Chat page (Claude-style)
+listing completed runs, wired to `handleSelectChatJob()` in `App.jsx` and the `/chat/{job_id}/history`
+endpoint above - closes a real UX gap where the Chat page only ever showed the current session's job
+with no way to reopen a past, already-persisted conversation. Updated `wiki/architecture.md` (repo
+layout + job artifacts sections) and `wiki/pipeline.md` (section 5, new persistence subsection + new
+endpoint row). Obsidian vault (`~/Desktop/IDCT/Projects/`) updated in the same pass — see that vault's
+own note history.
+
+## [2026-07-28] ingest | RAG retrieval fix: aggregate questions were silently answered wrong
+
+User reported the RAG chat only ever answering from "page 1" of a multi-page drawing even when asked
+about totals across all pages, and separately "how many doors" giving an answer that didn't match the
+actual building. Root-caused (not fixed on first guess) to `rag/retriever.py`'s `HybridRetriever`:
+`top_k=8` hybrid search is pure-relevance-ranked with no guarantee any specific chunk type survives
+into the top 8, so `chunker.py`'s precomputed aggregate chunks (`chunk_type` "project"/"page"/
+"spatial_summary"/"compliance_summary" - the only chunks with correct cross-page/cross-building totals)
+routinely lost the ranking to dozens of individually-scored per-room chunks and never reached the LLM.
+Fixed incrementally in two commits as more instances of the same pattern surfaced (rooms first, then
+doors/windows) by having `retrieve()` run a second unranked `fetch_objects` query filtered to those four
+`chunk_type`s and merging them into every response, deduped by text, regardless of hybrid rank. Query-
+side fix, applies retroactively to already-ingested jobs.
+
+Explicitly flagged to the user as a partial fix, not a systemic one: any aggregate question without a
+precomputed summary chunk (e.g. total wall count - no such chunk exists) is still vulnerable to the same
+failure mode, since the retriever still has no way to know a question needs a *complete* answer instead
+of a *relevant* one. Recommended, not built: a structured-query tool call against the source JSON for
+answer-quality-critical questions (counts, compliance pass/fail, measurements), reserving RAG for
+qualitative/descriptive queries.
+
+While investigating, also surfaced (and, per user's push-back, re-verified against a genuinely
+post-Aspose-migration job rather than trusting the first job checked, which turned out to predate the
+migration commit by ~30 minutes): classified door/window entity counts (`cad_model.json`) and
+deduplicated opening-detection counts (`building_spatial_model.json`) disagree by a large margin (161
+vs. 7 doors on job `33861778`, 2026-07-22) because they count different things (symbols vs. physical
+openings) - not a bug. But window classification looks like a genuine, separate bug: `window_count: 0`
+in `cad_model.json` despite the same job's layer table containing `WINDOW`/`A-WIN`/`WINDOW_TEXT` -
+windows appear to never be classified at all, likely in `cad/classifier.py`/`cad/layer_classifier.py`,
+upstream of opening detection. Not yet investigated further. Updated `wiki/pipeline.md` section 4 and
+`wiki/project-status.md` (new "Verified directly against code (2026-07-28)" section, plus a banner
+correcting the 2026-07-21 section's stale DXF-first/CloudConvert claim - that section predated the
+same day's later DWG/Aspose migration commit and was never updated to match, even though
+`wiki/architecture.md`/`wiki/pipeline.md`/`wiki/log.md` already had it right).

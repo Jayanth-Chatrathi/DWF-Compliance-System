@@ -5,6 +5,18 @@ sources: [docs/archived/PROJECT_MIGRATION_REPORT.md, docs/archived/MIGRATION_CLE
 
 # Project status
 
+> **Stale-claim correction (2026-07-28 lint pass):** the "Verified directly against code (2026-07-21)"
+> section immediately below was never updated for the DWG/Aspose migration (git `f56a4b4`, also
+> 2026-07-21, but a few hours *after* this section was written) — it still describes the CloudConvert/
+> DXF pipeline (`process_dwf()`, "DXF-first pipeline is real") as current and cites a 2-failed test
+> count. Both are wrong as of today: the live pipeline is DWG-first via `AsposeDwgParser`
+> (`process_dwg()`, see [[architecture]] and [[pipeline]] section 1 — this was correctly documented in
+> those two pages and in `wiki/log.md`'s 2026-07-21 DWG-migration entry, just never back-ported to this
+> page), and `python -m pytest tests -q` from `backend_python/` gives **160 passed, 0 failed** today
+> (re-run 2026-07-28) — the CloudConvert-mock tests that were failing got deleted along with
+> `conversion/`, not fixed. See "Verified directly against code (2026-07-28)" further down for what's
+> actually current; the section immediately below is kept for history only, not as current status.
+
 > **Verified against code on 2026-07-21.** This page previously only reported what archived migration
 > docs claimed and flagged the rest as "unknown, check the code." That check is now done — see
 > "Verified directly against code" below, which supersedes the "not covered by any archived doc"
@@ -63,6 +75,36 @@ Based on file mtimes, the most recent archived status/migration docs are
 `PROJECT_STATUS.md` / `SYSTEM_FEATURES.md` (2026-07-07), which describe an architecture (W2D/C++ opcode
 pipeline) that these later docs supersede. **Do not treat `PROJECT_STATUS.md` as current** — see
 [[known-issues-history]] for why.
+
+## Verified directly against code (2026-07-28)
+
+- **Pipeline is DWG-first via Aspose.CAD, not DXF-first** — `process_dwf.py`'s `process_dwg()`
+  orchestrator, `dwg/parser.py`'s `AsposeDwgParser`. No CloudConvert/DXF conversion step; `dxf/` is kept
+  only as a secondary/legacy path, not in the live upload→process flow. See [[architecture]] and
+  [[pipeline]] section 1 for full detail — this was accurate elsewhere in the wiki already, just not
+  reflected on this page until now.
+- **Test suite**: 160 passed, 0 failed (`python -m pytest tests -q` from `backend_python/`, re-run
+  2026-07-28). Matches the count reported in `wiki/log.md`'s 2026-07-21 DWG-migration entry.
+- **Account-wide Postgres persistence** (branch `feature/account-persistence`, not yet merged to
+  `main`): `dwf_jobs`/`dwf_chat_messages` tables in the team's shared Supabase project, written via
+  `api/db.py` (service-role key, bypasses RLS). Only `compliance_report.json` is durably persisted per
+  job; raw pipeline artifacts remain local scratch files under a TTL sweep. Chat turns persist
+  per-message. See [[pipeline]] section 5 and [[architecture]]'s "Account-wide persistence" note.
+- **RAG retrieval fixed for aggregate questions with a precomputed summary chunk** (project/page/
+  spatial/compliance totals) — see [[pipeline]] section 4's retrieval-accuracy-fix note. **Still open**:
+  no fix yet for aggregate questions without a precomputed summary chunk (e.g. total wall count) — those
+  remain vulnerable to the same failure mode retrieval ranking previously caused for doors/rooms.
+- **Open data-quality bug, not yet investigated**: window classification returns `window_count: 0` in
+  `cad_model.json` on at least one real post-migration job (`33861778`, 2026-07-22) despite the source
+  DWG having `WINDOW`/`A-WIN`/`WINDOW_TEXT` layers — windows appear to never be classified at all,
+  independent of the RAG fix above. Likely in `cad/classifier.py` or `cad/layer_classifier.py`. Doors
+  are detected but with a large, expected symbol-vs-physical-object gap between classified entity count
+  and deduplicated opening count (161 vs. 7 on the same job) — not itself a bug, just two different
+  numbers answering two different questions; the deduplicated count is the one RAG surfaces as "the"
+  door count.
+- **Global cross-job chat** ([[DWF-Global-Chat-Scope]] in the Obsidian vault) is still scoped-only, not
+  built — persistence landing this session (`dwf_jobs` in Postgres) is relevant future infrastructure
+  for it but wasn't built with that in mind.
 
 ## As of the last archived doc (2026-07-13)
 

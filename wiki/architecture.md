@@ -50,7 +50,10 @@ second-generation pipelines it replaced and why.
 ## Repository layout
 
 - `api/` — FastAPI app (`main.py`, `routes.py`, `models.py`): job endpoints (`/upload`, `/process`,
-  `/status`, `/events`, `/results`). `/upload` now requires a `.dwg` file.
+  `/status`, `/events`, `/results`). `/upload` now requires a `.dwg` file. `db.py` (**new,
+  2026-07-28**) is a thin `supabase-py` wrapper for account-wide Postgres persistence — no-ops (falls
+  back to filesystem-only) when `SUPABASE_SERVICE_ROLE_KEY` isn't set. See "Account-wide persistence"
+  below and [[pipeline]] section 5.
 - `backend_python/` — core pipeline and libraries:
   - `process_dwf.py` — the live orchestrator (function `process_dwg()`; filename kept as-is to avoid
     a wider rename, but it now runs the DWG pipeline, not DWF).
@@ -90,7 +93,16 @@ second-generation pipelines it replaced and why.
   - `tests/` — pytest suite, 160 passing as of 2026-07-21 (includes new `test_dwg_parser.py` and
     `test_process_dwg.py`; the CloudConvert-mock tests were deleted along with `conversion/`).
 - `frontend/` — React + Vite UI, talks to the API (`NEXT_PUBLIC_API_BASE_URL`). Upload dropzone now
-  accepts `.dwg` (was `.dwf`).
+  accepts `.dwg` (was `.dwf`). Single root component `App.jsx` owns all page state (no router);
+  `components/` holds `FileUpload.jsx`, `ProcessingStatus.jsx`, `EntitySummary.jsx`,
+  `LiveEventLog.jsx` (Dashboard page), `ScanList.jsx` + `ScanDetail.jsx` (Documents page — lists past
+  runs, shows a completed run's compliance report + downloadable artifacts), `ChatJobList.jsx` (**new,
+  2026-07-28** — Chat page sidebar for reopening a past run's persisted conversation, Claude-style),
+  `AuthForm.jsx` + `ResetPasswordForm.jsx` (Supabase auth), `AmbientBackground.jsx` +
+  `VideoBackground.jsx` + `WarpTransition.jsx` (landing-page visuals, canvas-rendered to avoid an
+  NVIDIA/Chromium compositor flicker bug that hit CSS blur/transform). `apiClient.js` is an axios
+  instance that attaches the Supabase session JWT to every request; `supabaseClient.js` creates the
+  Supabase client from `VITE_SUPABASE_URL`/`VITE_SUPABASE_ANON_KEY`.
 - `data/` — local job working area (`data/jobs/{job_id}/...`), git-ignored.
 - `docs/archived/` — **deleted 2026-07-21** (fully ingested into this wiki first; see [[index]]).
 
@@ -102,6 +114,17 @@ even though the source is now DWG, not DXF — see `process_dwf.py`'s module doc
 `building_knowledge_model.json`, `knowledge_graph.json`, `compliance_report.json`,
 `processing_report.json`, `run_manifest.json`, `status.json`, `events.json`. There is no
 `converted.dxf` artifact anymore — DWG is read directly, no conversion step exists.
+
+**Account-wide persistence (added 2026-07-28, branch `feature/account-persistence`):** only
+`compliance_report.json` (a few KB) is durably persisted, into a Postgres `dwf_jobs.compliance_report`
+column in the team's shared Supabase project — everything else above stays a local, ephemeral scratch
+file under `data/jobs/{job_id}/`, swept by a TTL sweep (`_sweep_expired_jobs()` in `api/routes.py`,
+default 24h after a job reaches a terminal status, longer for jobs with no RAG ingestion) rather than
+kept forever. The RAG-searchable content (chunked knowledge/compliance/spatial data) is already
+durable in Weaviate independent of this, so the local artifacts are safe to delete once RAG ingestion
+and the Postgres write have both happened — nothing downstream depends on them surviving longer than
+that. Chat turns are persisted per-message into `dwf_chat_messages`. See [[pipeline]] section 5 for the
+schema, `api/db.py`'s functions, and the migration file location.
 
 ## Determinism
 

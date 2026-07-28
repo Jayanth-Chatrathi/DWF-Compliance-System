@@ -122,6 +122,40 @@ for this code path). Full 160-test suite still passes unchanged.
   and wired to `POST /chat/{job_id}`, `POST /query/{job_id}`, `GET /rag/status/{job_id}` in
   `api/routes.py`. Added after the migration docs were written (git commit `ee0da9c`), so it postdates
   every archived source cited on this page.
+- **Retrieval accuracy fix (2026-07-28, branch `feature/account-persistence`): aggregate questions were
+  silently wrong.** `HybridRetriever.retrieve()` (`rag/retriever.py`) does `collection.query.hybrid(...,
+  limit=top_k)` with `top_k=8` — a fixed-size, pure-relevance-ranked window. `chunker.py` also emits a
+  handful of precomputed aggregate chunks (`chunk_type="project"`: total rooms across all pages;
+  `"page"`: per-page room/entity counts; `"spatial_summary"`: building-wide wall/door/window counts;
+  `"compliance_summary"`: pass/fail totals) — but nothing forced those into the top 8. A question like
+  "how many doors total" got ranked against dozens of individually-scored per-room chunks, so the one
+  chunk with the real cross-building total routinely lost the ranking and never reached the LLM; the
+  model then answered from whatever page's rooms happened to be retrieved (observed: correctly reporting
+  only page_001's count, or refusing "the context only contains page_001"). Fixed by having `retrieve()`
+  run a second `fetch_objects` query (no ranking, just a `chunk_type` filter) for the four summary types
+  above and merging them into every response, deduped by text, regardless of hybrid rank. This is a
+  query-side fix — it applies retroactively to already-ingested jobs, no re-ingestion needed.
+  **Known residual gap:** this only covers fields that already have a precomputed summary chunk; any
+  aggregate question without one (e.g. "how many walls total" — no wall-count summary chunk exists) is
+  still vulnerable to the same failure mode. For anything where a wrong aggregate answer is
+  unacceptable, prefer a structured-query tool call against the source JSON over trusting retrieval
+  ranking — not yet built, see [[project-status]] open items.
+- **Separately surfaced, and confirmed real on a post-migration job (not stale pre-Aspose data):** a
+  drawing's raw classified entity count and its deduplicated opening count answer "how many doors/
+  windows" very differently, and window detection looks broken. Checked two jobs: `0f98c27b`
+  (2026-07-21, turned out to predate the Aspose migration commit `f56a4b4` by ~30 minutes — not a valid
+  sample of the current pipeline) and `33861778` (2026-07-22, confirmed post-migration). On
+  `33861778`: `cad_model.json`'s classified `door_count` is **161**, but `building_spatial_model.json`'s
+  deduplicated `openings` array (after opening-detection collapses multiple drawn primitives — leaf,
+  swing arc, frame, tag — into one physical doorway) has only **7** door openings — a real
+  "symbol count vs. physical-object count" gap, not a bug in either number individually. The
+  `spatial_summary` RAG chunk uses the deduplicated count, which is the right one to treat as "the
+  answer" for door totals. **Windows look like an actual bug, not just a units/counting-convention
+  difference**: `cad_model.json`'s classified `window_count` is **0** on this job, even though its own
+  layer table contains `WINDOW`, `A-WIN`, and `WINDOW_TEXT` layers — meaning window entities exist in
+  the source DWG but are never being classified as windows at all, upstream of opening-detection. Likely
+  culprit: `cad/classifier.py` / `cad/layer_classifier.py`'s layer-name matching rules for windows, not
+  `spatial/topology.py`. Not yet investigated further; flagged as an open item in [[project-status]].
 
 ## 5. API / job lifecycle
 
