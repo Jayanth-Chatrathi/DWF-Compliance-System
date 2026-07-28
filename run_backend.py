@@ -11,7 +11,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 REQUIREMENTS = ROOT / "requirements.txt"
-FAQ_SERVER = ROOT / "scripts" / "faq_server.py"
 
 
 def install_dependencies():
@@ -32,13 +31,8 @@ def main():
     uvicorn_args = args or ["--host", "0.0.0.0", "--port", "8000", "--reload"]
     cmd = [sys.executable, "-m", "uvicorn", "api.main:app", *uvicorn_args]
 
-    print(f"Starting FAQ page: {sys.executable} {FAQ_SERVER}")
-    faq_process = subprocess.Popen([sys.executable, str(FAQ_SERVER)], cwd=str(ROOT))
-    try:
-        print(f"Starting backend: {' '.join(cmd)}")
-        subprocess.run(cmd, check=True, cwd=str(ROOT))
-    finally:
-        faq_process.terminate()
+    print(f"Starting backend: {' '.join(cmd)}")
+    subprocess.run(cmd, check=True, cwd=str(ROOT))
 
 
 if __name__ == "__main__":

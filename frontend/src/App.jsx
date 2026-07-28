@@ -15,7 +15,7 @@ import AmbientBackground from "./components/AmbientBackground";
 import VideoBackground from "./components/VideoBackground";
 import WarpTransition, { WARP_DURATION_MS } from "./components/WarpTransition";
 
-const FAQ_DOCS_URL = import.meta.env.VITE_FAQ_DOCS_URL || "http://localhost:8001";
+const FAQ_DOCS_URL = import.meta.env.VITE_FAQ_DOCS_URL || "http://localhost:8000/faq";
 
 const PAGES = {
   HOME: "home",
