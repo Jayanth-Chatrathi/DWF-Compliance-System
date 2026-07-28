@@ -8,11 +8,15 @@ before doing other work. It links out to `wiki/architecture.md`, `wiki/pipeline.
 
 ## wiki/ vs docs/archived/
 
-- `docs/archived/` (plus root `README.md`, `SETUP.md`, `INTEGRATION_GUIDE.md`) are **raw historical
-  sources** — implementation reports, fix logs, migration reports, quick references. They are immutable
-  input, not maintained going forward, and should not be edited or treated as ground truth on their own:
-  several of them contradict each other (e.g. a doc claiming a component is "production ready" that a
-  later doc reveals never actually worked end-to-end — see `wiki/known-issues-history.md`).
+- `docs/archived/` was **raw historical source material** — implementation reports, fix logs,
+  migration reports — ingested into `wiki/` and deleted 2026-07-21. It should not be recreated, and
+  nothing in the wiki's citations of it should be treated as a live path. Those documents
+  contradicted each other (e.g. a doc claiming a component is "production ready" that a later doc
+  reveals never actually worked end-to-end — see `wiki/known-issues-history.md`).
+- Root `README.md`, `SETUP.md` and `CONTRIBUTING.md` are **user-facing docs and are maintained** —
+  they were rewritten for the DWG-only architecture on 2026-07-28 and should be kept accurate.
+  (`INTEGRATION_GUIDE.md` was deleted the same day: it documented integrating the `extractor`
+  package, which no longer exists.)
 - `wiki/` is the **synthesized, de-duplicated, contradiction-aware knowledge base** built from those raw
   sources plus a skim of the code layout. It is what should be kept current and consulted first.
 
@@ -39,20 +43,47 @@ before doing other work. It links out to `wiki/architecture.md`, `wiki/pipeline.
   prefix) — matches the style already used across `wiki/architecture.md`, `wiki/pipeline.md`,
   `wiki/known-issues-history.md`, `wiki/project-status.md`.
 
-## Current known state (as of the last wiki lint, 2026-07-21)
+## Current known state (as of 2026-07-28)
 
-The active/documented architecture is DXF-first (CloudConvert → ezdxf → CAD model → compliance engine),
-now **code-verified**, not just doc-derived — see `wiki/project-status.md`'s "Verified directly against
-code" section. An older W2D binary-opcode reverse-engineering pipeline was migrated away from on
-2026-07-13 and its code moved to `backend_python/fallback/w2d/` rather than deleted; confirmed dead
-(zero live imports) — see `wiki/known-issues-history.md` before assuming anything in
-`backend_python/fallback/` or `dwf_extractor_cpp/` is part of the live path.
+**The system is DWG-only end to end; there is no CloudConvert and no DWF input path anywhere.**
+Two orchestrators exist and are easy to confuse: `backend_python/process_dwg.py` (behind `/upload`,
+builds the CAD/knowledge model; migrated to Aspose.CAD on 2026-07-21) and `backend_python/flow/`
+(the LangGraph pipeline that renders the compliance report; migrated 2026-07-28). **Both run on an
+upload**: `_run_pipeline` calls `process_dwg` with `skip_compliance=True` (its own engine checks
+interior egress, a different question) and then `_run_compliance_flow` for the municipal report.
+The flow runs in `data/jobs/{job_id}/compliance/` because both write a `run_manifest.json`, and
+only `compliance_report.json`/`.pdf` are copied up to where the DB and UI look. A flow failure is
+non-fatal — the extraction still completes, the job just has no report.
+The flow reads the design via Aspose.CAD (`design/dwg_reader.py`) and the municipal certificates via
+`dwg/ole_rasters.py` out of the DWG's embedded OLE objects (`CadOle2Frame.binary_data`), with OCR
+by Gemini `gemini-3.1-flash-lite`. There is no native binary to provision — everything installs
+from requirements.txt.
+`backend_python/conversion/` and `design/dxf_reader.py` are deleted. Suite: 174 passed / 1 skipped
+(the skip is a real-DWG integration test, gated on `DWG_TEST_SAMPLE`).
+
+Settings were renamed `DWF_*` -> `DWG_*` on 2026-07-28 (`DWF_DWG_ASSUMED_UNIT` -> `DWG_ASSUMED_UNIT`,
+dropping the doubled prefix). Read them through `backend_python/envvars.getenv`, never `os.getenv` —
+it keeps the old names working with a deprecation warning, and `tests/test_envvars.py` fails the
+build if a call site reverts to a bare `os.getenv` on a renamed variable.
+
+Note the previous version of this section claimed the live architecture was DXF-first via
+CloudConvert while `wiki/index.md` claimed DWG-first via Aspose. Both were half true — the
+discrepancy was that the two orchestrators had migrated at different times. Check which one you are
+looking at before trusting any statement about "the pipeline"; `wiki/pipeline.md` §0 covers the flow
+and §1-5 cover `process_dwg.py`.
+
+`backend_python/dwfx/` and `backend_python/extractor/` (the DWF/DWFx readers) were **deleted
+2026-07-28** along with the W2D-era ad-hoc scripts that read the long-gone `output/` directory
+(`analyze_data.py`, `verify_enrichment.py`, `generate_svg.py`, `generate_index.py`,
+`generate_all_svgs.py`, `cad/integration.py`) and `backend_python/examples/`. An older W2D
+binary-opcode reverse-engineering pipeline was migrated away from on 2026-07-13 and deleted on
+2026-07-21 — see `wiki/known-issues-history.md` before assuming anything in `dwf_extractor_cpp/` is
+part of the live path.
 
 Corrections from the 2026-07-21 code-grounded lint pass (see `wiki/log.md`): `backend_python/
 regulations/` is not a code package (just an example config; real rules are in `compliance/rules.py`);
 a full RAG/chat/query subsystem (`backend_python/rag/`, `backend_python/query/`, endpoints `/chat`,
 `/query`, `/rag/status`) exists and is live, added after the archived docs were written and previously
-undocumented; the test suite is currently 160 passed / 2 failed (2 known failures in
-`tests/test_cloudconvert.py`, a mock-object bug, not a pipeline bug); this repo's git history is only 5
-commits and predates/doesn't corroborate the detailed migration timeline in
-`wiki/known-issues-history.md`.
+undocumented; this repo's git history is short and predates/doesn't corroborate the detailed
+migration timeline in `wiki/known-issues-history.md`. (That pass's test-count note is superseded by
+the figure above, and `tests/test_cloudconvert.py` no longer exists.)

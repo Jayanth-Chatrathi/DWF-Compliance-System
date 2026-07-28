@@ -49,7 +49,7 @@ def evaluate_plot_compliance(design: DesignModel, rules: PlanningRules) -> Compl
         "verdict": overall_verdict(evaluations),
     }
     return ComplianceReport(
-        source_knowledge_model=design.source_dxf,
+        source_knowledge_model=design.source_drawing,
         generated_at=utc_now_iso(),
         summary=summary,
         evaluations=evaluations,

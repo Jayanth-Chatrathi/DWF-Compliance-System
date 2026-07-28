@@ -1,12 +1,25 @@
-# DWF Compliance Analyzer
+# DWG Compliance Analyzer
 
-End-to-end DWF processing pipeline with a FastAPI backend, React frontend, CAD normalization, relation detection, knowledge graph generation, and compliance evaluation.
+End-to-end DWG processing pipeline with a FastAPI backend, React frontend, CAD normalization,
+relation detection, knowledge graph generation, and compliance evaluation.
 
-**Core pipeline:**
+Input is a `.dwg` and nothing else — there is no conversion step and no third-party conversion
+service. Aspose.CAD reads the drawing in-process, including the municipal certificates embedded in
+it as OLE objects. There is no native binary to install — everything comes from requirements.txt.
+
+**Core pipeline** (`/upload` → CAD/knowledge model):
 
 ```
-DWF → CloudConvert/Preconverted DXF → DXF parsing → page segmentation → 
-geometry normalization → relation detection → spatial model → knowledge model → compliance report
+DWG → Aspose.CAD parsing → page segmentation → geometry normalization →
+relation detection → spatial model → knowledge model → compliance report
+```
+
+**Compliance-report flow** (`run_flow.py`, a separate LangGraph pipeline → PDF):
+
+```
+DWG ─┬─ certificate images (embedded OLE)        → planning rules (Gemini vision)
+     └─ design annotations + dimensions (Aspose.CAD) → design model
+     → rule evaluation → PDF report
 ```
 
 ## Repository Layout
@@ -39,6 +52,7 @@ UI available at http://localhost:3000 | API docs at http://localhost:8000/docs
 
 ## Key Features
 
+- **No conversion step**: DWG is read directly; no CloudConvert, no DXF intermediate, no DWF
 - **Deterministic Runs**: Same input produces identical output (tracked via run manifest)
 - **Spatial Acceleration**: Rtree or grid-based indexing for relation detection
 - **Real-time Progress**: Live event streaming with confidence-based ETA
@@ -59,7 +73,7 @@ The pipeline is **fully deterministic** when run with consistent configuration. 
 cd backend_python
 python -c "
 from pipeline.determinism import RunManifest, write_manifest
-# Process DWF (via API or CLI), then save manifest with processing metadata
+# Process the DWG (via API or CLI), then save manifest with processing metadata
 manifest = RunManifest(
     run_id='baseline',
     normalized_page_count=12,
@@ -82,14 +96,14 @@ Outputs detailed diff report. Details in [CONTRIBUTING.md](CONTRIBUTING.md#deter
 
 ## Spatial Index Backend
 
-Control which index implementation is used via `DWF_SPATIAL_INDEX_BACKEND`:
+Control which index implementation is used via `DWG_SPATIAL_INDEX_BACKEND`:
 
 - `grid` (default) - Simple quadtree, no dependencies, stable
 - `rtree` - R-tree via libspatialindex, faster on dense pages (2-10x speedup)
 - `auto` - Use rtree if available, fall back to grid
 
 ```bash
-export DWF_SPATIAL_INDEX_BACKEND=rtree
+export DWG_SPATIAL_INDEX_BACKEND=rtree
 python -m uvicorn api.main:app
 ```
 
@@ -99,12 +113,14 @@ For determinism validation, always use `grid` or specify explicitly in compariso
 
 | Endpoint | Method | Purpose |
 |----------|--------|---------|
-| `/process/{job_id}` | POST | Start processing DWF job |
+| `/upload` | POST | Upload a `.dwg` drawing (only `.dwg` is accepted) |
+| `/process/{job_id}` | POST | Start processing the job |
 | `/status/{job_id}` | GET | Check job status and ETA |
 | `/events/{job_id}` | GET | Stream processing events (newline-delimited JSON) |
 | `/results/{job_id}` | GET | Get final results, artifacts, and run manifest |
 
-See [INTEGRATION_GUIDE.md](INTEGRATION_GUIDE.md) for request/response examples and LangGraph integration.
+There is also a RAG/query layer: `POST /chat/{job_id}`, `POST /query/{job_id}`,
+`GET /rag/status/{job_id}`.
 
 ## Job Artifacts
 
@@ -112,9 +128,8 @@ Each local job directory contains generated artifacts:
 
 ```
 data/jobs/{job_id}/
-  input.dwf                          # Original input
-  converted.dxf                      # CloudConvert output (if not preconverted)
-  dxf_semantic.json                  # Parsed DXF entities
+  input.dwg                          # Original input
+  dxf_semantic.json                  # Parsed entities (name kept as a stable artifact contract)
   cad_model.json                     # CAD model with pages and relationships
   entity_registry.json               # Entity ID mapping (deterministic UUIDs)
   relation_graph.json                # Per-page relation edges
@@ -140,14 +155,17 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for:
 
 Create `.env` in project root:
 
+Copy `.env.example` to `.env` and fill it in:
+
 ```env
-CLOUDCONVERT_API_KEY=your_key_here
-CLOUDCONVERT_ENDPOINT=https://api.cloudconvert.com/v2
-DWF_SPATIAL_INDEX_BACKEND=auto
-DWF_NORMALIZE_WORKERS=1
+GOOGLE_API_KEY=              # only for the Gemini guideline backend
+GEMINI_MODEL=gemini-3.1-flash-lite
+DWG_SPATIAL_INDEX_BACKEND=auto
+DWG_NORMALIZE_WORKERS=1
 ```
 
-See [SETUP.md](SETUP.md#backend-setup) for details.
+The former `DWF_*` names still work but log a deprecation warning — see
+`backend_python/envvars.py`. See [SETUP.md](SETUP.md#backend-setup) for the full list.
 
 ## Testing
 
@@ -157,15 +175,16 @@ export PYTHONPATH=.
 python -m pytest tests/ -v --tb=short
 ```
 
-For determinism regression testing:
+One test is skipped by default — the real-DWG integration test in `tests/test_ole_rasters.py`,
+which runs only when `DWG_TEST_SAMPLE` points at an actual drawing:
 
 ```bash
-python -m pytest tests/test_determinism.py -v
+DWG_TEST_SAMPLE=/path/to/drawing.dwg python -m pytest tests/test_ole_rasters.py -q
 ```
 
 ## Troubleshooting
 
-**Slow relation detection?** Install rtree and set `DWF_SPATIAL_INDEX_BACKEND=rtree`
+**Slow relation detection?** Install rtree and set `DWG_SPATIAL_INDEX_BACKEND=rtree`
 
 **Windows file errors?** Retry after a moment; temp file handling has automatic retry with exponential backoff
 

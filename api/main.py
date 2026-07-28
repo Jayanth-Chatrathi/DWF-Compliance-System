@@ -6,7 +6,9 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from .routes import router
+from .routes import router  # also puts backend_python/ on sys.path
+
+from envvars import getenv
 
 
 def _load_dotenv() -> None:
@@ -15,7 +17,7 @@ def _load_dotenv() -> None:
     if not env_path.exists():
         return
 
-    override_existing = os.getenv("DWF_DOTENV_OVERRIDE", "1").strip().lower() not in {"0", "false", "no"}
+    override_existing = (getenv("DWG_DOTENV_OVERRIDE", "1") or "1").strip().lower() not in {"0", "false", "no"}
 
     for raw_line in env_path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
@@ -30,7 +32,7 @@ def _load_dotenv() -> None:
 
 _load_dotenv()
 
-app = FastAPI(title="DWF Compliance Extraction API", version="0.1.0")
+app = FastAPI(title="DWG Compliance Extraction API", version="0.1.0")
 
 app.add_middleware(
     CORSMiddleware,

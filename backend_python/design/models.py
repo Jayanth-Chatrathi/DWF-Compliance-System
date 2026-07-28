@@ -35,7 +35,7 @@ class SetbackAnnotation:
 class DesignModel:
     """Structured, checkable summary of the proposed design."""
 
-    source_dxf: str = ""
+    source_drawing: str = ""
     plot_no: str = ""
     plot_no_candidates: List[str] = field(default_factory=list)
 

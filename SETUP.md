@@ -1,172 +1,139 @@
-# DWF Compliance System - Setup Guide
+# DWG Compliance System — Setup Guide
 
 ## Prerequisites
 
 - Python 3.11+
 - Node.js 18+
 - Git
-- CMake 3.20+ (for C++ DXF extraction, optional)
-- ezdxf 1.3+
 - rtree (optional, for faster spatial indexing)
+
+Everything installs from `requirements.txt` — `aspose-cad` reads the DWG (geometry, text and the
+embedded certificate images) in-process, so there is no native tool to provision.
 
 ## Backend Setup
 
-### 1. Python Virtual Environment
+### 1. Python virtual environment
 
 ```bash
-cd backend_python
 python -m venv .venv
-# On Windows:
-.venv\Scripts\activate
-# On macOS/Linux:
-source .venv/bin/activate
 ```
 
-### 2. Install Backend Dependencies
+Activate it — Windows: `.venv\Scripts\activate`; macOS/Linux: `source .venv/bin/activate`.
+
+### 2. Install dependencies
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### 3. Environment Configuration
+`requirements.txt` at the repo root is the single source of truth for both `api/` and
+`backend_python/`, and `run_backend.py` installs it on every backend start.
 
-Create a `.env` file in the project root:
+### 3. Environment configuration
+
+Copy `.env.example` to `.env` and fill it in. The keys that matter most:
 
 ```env
-CLOUDCONVERT_API_KEY=your_api_key_here
-CLOUDCONVERT_ENDPOINT=https://api.cloudconvert.com/v2
-DWF_SPATIAL_INDEX_BACKEND=auto
-DWF_NORMALIZE_WORKERS=1
+GOOGLE_API_KEY=              # only for --backend gemini; or drop it in a gitignored googleapi.txt
+GEMINI_MODEL=gemini-3.1-flash-lite
+DWG_SPATIAL_INDEX_BACKEND=auto
+DWG_NORMALIZE_WORKERS=1
 ```
 
-- `CLOUDCONVERT_API_KEY`: Required for DWF to DXF conversion. Get from https://cloudconvert.com/api
-- `DWF_SPATIAL_INDEX_BACKEND`: auto/grid/rtree (grid is safer, rtree is faster if available)
-- `DWF_NORMALIZE_WORKERS`: 1 (default, safe); set higher for parallel page normalization
+- `DWG_SPATIAL_INDEX_BACKEND`: `auto` / `grid` / `rtree` (grid is safer, rtree is faster if available)
+- `DWG_NORMALIZE_WORKERS`: 1 (default, safe); set higher for parallel page normalization
+- `DWG_ASSUMED_UNIT`: set (`mm`, `m`, `ft`, …) if a drawing is not authored in millimetres —
+  DWG source units cannot be resolved through Aspose.CAD's Python API, so mm is assumed.
 
-### 4. Run Backend Tests
+See `.env.example` for the full annotated list, including the Supabase settings.
+
+### 4. Run the tests
 
 ```bash
-cd backend_python
-python -m pytest tests/ -v
+python -m pytest tests/ -q
 ```
+
+Run this from `backend_python/`. One test is skipped by default: the real-DWG integration test in
+`tests/test_ole_rasters.py`, which runs only when `DWG_TEST_SAMPLE` points at an actual drawing.
 
 ## Frontend Setup
 
-### 1. Install Dependencies
-
 ```bash
-cd frontend
-npm install
+cd frontend && npm install && npm run dev
 ```
 
-### 2. Environment Configuration
-
-Create a `.env.local` file in the frontend directory:
-
-```env
-NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
-```
-
-### 3. Development Server
-
-```bash
-npm run dev
-```
-
-Access the UI at http://localhost:3000
+Create `frontend/.env.local` with `NEXT_PUBLIC_API_BASE_URL=http://localhost:8000`. The UI is served
+at <http://localhost:3000>.
 
 ## API Server
 
-### Start the Backend API
-
 ```bash
-cd backend_python
 python -m uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-The API will be available at http://localhost:8000. Interactive docs at http://localhost:8000/docs
+Run from `backend_python/`. Interactive docs at <http://localhost:8000/docs>. `POST /upload` accepts
+`.dwg` files only.
+
+## Compliance report (standalone)
+
+The municipal compliance PDF is produced by a separate LangGraph flow, independent of the API:
+
+```bash
+python run_flow.py path/to/drawing.dwg --backend gemini -v
+```
+
+See `backend_python/flow/README.md` for the artifacts it writes and how the certificates are read
+out of the DWG.
 
 ## Deterministic Testing
 
-### Record a Canonical Run
-
-To create a baseline run with full reproducibility tracking:
+Record a canonical run:
 
 ```bash
-cd backend_python
-python -m pipeline.determinism record \
-  --input ../data/sample.dwf \
-  --output-manifest ../data/canonical_run.json \
-  --backend grid
+python -m pipeline.determinism record --input ../data/sample.dwg --output-manifest ../data/canonical_run.json --backend grid
 ```
 
-This writes a manifest containing:
-- DXF hash
-- All configuration parameters
-- Per-page entity counts and candidate pair counts
-- Relation engine benchmarks
-- Output artifact hashes
-
-### Compare Against Canonical
+Compare a later run against it:
 
 ```bash
-cd backend_python
-python -m pipeline.compare \
-  --manifest ../data/canonical_run.json \
-  --current-job-dir ../data/jobs/latest_job_id \
-  --output ../data/comparison_report.json
+python -m pipeline.compare --manifest ../data/canonical_run.json --current-job-dir ../data/jobs/latest_job_id --output ../data/comparison_report.json
 ```
 
-This produces a detailed diff report showing:
-- Conversion differences (if any)
-- Normalization output divergence (if any)
-- Relation graph differences
-- Runtime variance
-- Backend used
+The manifest records the input hash, all configuration parameters, per-page entity and candidate-pair
+counts, relation-engine benchmarks, and output artifact hashes.
 
-### Run All Tests
+### Lint and type check
 
 ```bash
-cd backend_python
-python -m pytest tests/ -v --tb=short
-```
-
-### Lint and Type Check
-
-```bash
-cd backend_python
 flake8 . --max-line-length=120
-mypy . --ignore-missing-imports
 ```
 
-## Docker (Optional)
-
 ```bash
-docker build -t dwf-compliance-system .
-docker run -p 8000:8000 -p 3000:3000 -e CLOUDCONVERT_API_KEY=your_key dwf-compliance-system
+mypy . --ignore-missing-imports
 ```
 
 ## Troubleshooting
 
-### CloudConvert Authentication Fails
+### No planning-conditions certificate recognized
 
-- Verify `CLOUDCONVERT_API_KEY` is set and valid
-- Ensure the key is from the same environment (sandbox/live) as the endpoint
-- Check CloudConvert dashboard to confirm key is active
+The certificates are embedded as OLE objects in the DWG. Run with `--backend gemini` to read them
+live; the default `--backend cache` only reads committed extractions from `guidelines/seeded/`.
 
-### Spatial Index Performance
+### Measurements look wrong by a factor of 1000
 
-- If relation detection is slow, install rtree: `pip install rtree`
-- Set `DWF_SPATIAL_INDEX_BACKEND=rtree` to enable it
-- Grid backend is slower but has no external dependencies
+The drawing is probably not in millimetres. Set `DWG_ASSUMED_UNIT` (e.g. `m`) and re-run.
 
-### Windows File Access Errors
+### Spatial index performance
 
-- May occur if job status/event files are held by another process
-- Retry the operation or wait a moment before resubmitting
+If relation detection is slow, `pip install rtree` and set `DWG_SPATIAL_INDEX_BACKEND=rtree`. The
+grid backend is slower but has no external dependencies.
+
+### Windows file access errors
+
+May occur if job status/event files are held by another process. Retry the operation or wait a moment
+before resubmitting.
 
 ## Next Steps
 
-See [INTEGRATION_GUIDE.md](INTEGRATION_GUIDE.md) for API usage examples and LangGraph workflow integration.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development guidelines and deterministic testing practices.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development guidelines and deterministic testing
+practices, and `wiki/index.md` for synthesized project context.

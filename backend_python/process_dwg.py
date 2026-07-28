@@ -1,7 +1,7 @@
-"""End-to-end DWG processing CLI.
+"""End-to-end DWG processing CLI (the /upload orchestrator).
 
 Usage:
-    python process_dwf.py drawing.dwg
+    python process_dwg.py drawing.dwg
 
 Reads DWG directly via Aspose.CAD (dwg/parser.py) - no CloudConvert/DXF conversion step. The
 "dxf_semantic.json" / "conversion_status" naming below is kept as a stable artifact/report
@@ -31,6 +31,7 @@ from dwg.pages import segment_dwg_pages
 from dwg.parser import AsposeDwgParser
 from dxf.parser import DXFParser, DXFParseResult
 from entity_store.registry import EntityRegistry
+from envvars import getenv
 from geometry.normalizer import normalize_pages_directory
 from knowledge.builder import build_knowledge_model
 from relations.engine import RelationEngine
@@ -249,10 +250,10 @@ def process_dwg(
     pages_dir = output_dir / "pages"
     normalized_dir = output_dir / "normalized"
 
-    resolved_spatial_backend = str(spatial_index_backend or os.getenv("DWF_SPATIAL_INDEX_BACKEND", "auto")).strip() or "auto"
+    resolved_spatial_backend = str(spatial_index_backend or getenv("DWG_SPATIAL_INDEX_BACKEND", "auto")).strip() or "auto"
     resolved_normalize_workers = normalize_workers
     if resolved_normalize_workers is None:
-        env_workers = os.getenv("DWF_NORMALIZE_WORKERS", "").strip()
+        env_workers = (getenv("DWG_NORMALIZE_WORKERS", "") or "").strip()
         if env_workers:
             try:
                 resolved_normalize_workers = int(env_workers)

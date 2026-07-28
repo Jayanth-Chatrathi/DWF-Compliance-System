@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from dxf.blocks import BlockCatalog, BlockDefinition
+from envvars import getenv
 from dxf.entities import NormalizedEntity, NormalizedEntityType
 from dxf.layers import LayerCatalog, LayerDefinition
 from dxf.parser import DXFParseResult, EzdxfParser
@@ -63,10 +64,10 @@ _MAX_BLOCK_EXPANSION_DEPTH = 5
 # docstring), so geometry is emitted assuming millimeters by default. When that assumption is
 # visibly wrong for a given file (e.g. relation/candidate density blows up because distance
 # thresholds like nearby_distance are being compared against coordinates actually authored in a
-# much larger unit), DWF_DWG_ASSUMED_UNIT lets a caller state the real unit so coordinates get
+# much larger unit), DWG_ASSUMED_UNIT lets a caller state the real unit so coordinates get
 # scaled to millimeters on load - a one-line, reversible override rather than guessing at
 # unrelated thresholds (nearby_distance, compliance rule widths, ...) to compensate indirectly.
-_UNIT_NAME_ENV_VAR = "DWF_DWG_ASSUMED_UNIT"
+_UNIT_NAME_ENV_VAR = "DWG_ASSUMED_UNIT"
 _UNIT_NAME_TO_MM_SCALE = {
     "mm": 1.0,
     "millimeters": 1.0,
@@ -92,12 +93,12 @@ _LENGTH_SCALAR_KEYS = {"radius", "height", "text_height", "char_height", "width"
 
 
 def _resolve_unit_scale_to_mm() -> "tuple[float, Optional[str]]":
-    """Read DWF_DWG_ASSUMED_UNIT, returning (scale_to_mm, warning_or_None).
+    """Read DWG_ASSUMED_UNIT, returning (scale_to_mm, warning_or_None).
 
     Unset (default) returns (1.0, None): identical to prior behavior, geometry is left as-is
     and treated as already-millimeters.
     """
-    raw = os.getenv(_UNIT_NAME_ENV_VAR, "").strip().lower()
+    raw = (getenv(_UNIT_NAME_ENV_VAR, "") or "").strip().lower()
     if not raw:
         return 1.0, None
     scale = _UNIT_NAME_TO_MM_SCALE.get(raw)

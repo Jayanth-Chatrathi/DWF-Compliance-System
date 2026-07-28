@@ -1,10 +1,12 @@
-"""CLI entry point for the CloudConvert -> compliance LangGraph flow.
+"""CLI entry point for the DWG -> municipal compliance LangGraph flow.
 
-    python run_flow.py "path/to/drawing.dwf"
-    python run_flow.py drawing.dwg --job-dir ../data/jobs/demo -v
+    python run_flow.py "path/to/drawing.dwg"
+    python run_flow.py drawing.dwg --backend gemini --job-dir ../data/jobs/demo -v
 
-Requires PYTHONPATH to include this directory (backend_python/). Reads the CloudConvert key from
-CLOUDCONVERT_API_KEY, CLOUDCONVERT_API_KEY_FILE, or a local cloudconvertapi.txt.
+Requires PYTHONPATH to include this directory (backend_python/).
+
+The 'gemini' guideline backend reads its key from
+GOOGLE_API_KEY / GEMINI_API_KEY, GOOGLE_API_KEY_FILE, or a local googleapi.txt.
 """
 
 from __future__ import annotations
@@ -19,16 +21,12 @@ _STATUS_MARK = {"PASSED": "PASS", "FAILED": "FAIL", "WARNING": "WARN", "NOT_APPL
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(description="DWG/DWF -> DXF -> municipal compliance PDF (LangGraph flow)")
-    p.add_argument("input", help="Path to a .dwg or .dwf drawing")
+    p = argparse.ArgumentParser(description="DWG -> municipal compliance PDF (LangGraph flow)")
+    p.add_argument("input", help="Path to a .dwg drawing")
     p.add_argument("--job-dir", default=None, help="Output directory for artifacts (default: data/jobs/<name>-<sha8>)")
-    p.add_argument("--cache-dir", default=None, help="CloudConvert cache directory (default: data/cc_cache)")
+    p.add_argument("--cache-dir", default=None, help="Raster/OCR cache directory (default: data/dwg_cache)")
     p.add_argument("--backend", default="cache", choices=["cache", "gemini", "openai", "anthropic", "tesseract"],
                    help="Guideline-extraction backend (default: cache; 'gemini' uses Gemini vision)")
-    p.add_argument("--guidelines", default=None,
-                   help="Separate source for the planning certificates (e.g. the plotted .dwf). Use this "
-                        "when the design is a .dwg, whose embedded certs are low-res OLE previews.")
-    p.add_argument("--input-format", default=None, help="Override input format (dwf|dwg); default from extension")
     p.add_argument("-v", "--verbose", action="store_true", help="Log each pipeline stage")
     a = p.parse_args(argv)
 
@@ -37,8 +35,7 @@ def main(argv=None) -> int:
         format="%(levelname)s %(name)s: %(message)s",
     )
 
-    final = run_flow(a.input, job_dir=a.job_dir, cache_dir=a.cache_dir,
-                     backend=a.backend, input_format=a.input_format, guidelines_path=a.guidelines)
+    final = run_flow(a.input, job_dir=a.job_dir, cache_dir=a.cache_dir, backend=a.backend)
     design, report = final["design"], final["report"]
     s = report.summary
 

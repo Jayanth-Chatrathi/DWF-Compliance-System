@@ -1,6 +1,5 @@
 .env
 !.env.example
-cloudconvertapi.txt
 googleapi.txt
 CLOUDCONVERT_API_KEY
 CLOUDCONVERT_ENDPOINT
@@ -42,14 +41,12 @@ frontend/.turbo/
 .turbo/
 
 # CMake/build artifacts
-dwf_extractor_cpp/build/
-dwf_extractor_cpp/output/
-dwf_extractor_cpp/cmake_build_debug/
 
 # Runtime/output artifacts
 output/
 data/jobs/
-data/cc_cache/
+# extracted certificate images + cached Gemini OCR results, keyed by content hash
+data/dwg_cache/
 *.log
 logs/
 

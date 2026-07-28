@@ -18,8 +18,8 @@ Any changes to the relation detection algorithm or entity normalization must mai
 
 ```bash
 cd backend_python
-export DWF_SPATIAL_INDEX_BACKEND=grid  # Use same backend as CI
-export DWF_NORMALIZE_WORKERS=1
+export DWG_SPATIAL_INDEX_BACKEND=grid  # Use same backend as CI
+export DWG_NORMALIZE_WORKERS=1
 python -m pipeline.determinism record \
   --input ../data/test_sample.dwf \
   --output-manifest /tmp/manifest_before_change.json
@@ -182,6 +182,6 @@ Before cutting a release:
 
 See [SETUP.md](SETUP.md) for environment setup help.
 
-Review [INTEGRATION_GUIDE.md](INTEGRATION_GUIDE.md) for API usage patterns.
+Review `backend_python/flow/README.md` for the compliance-flow architecture, and `wiki/index.md` for synthesized project context.
 
 See [wiki/index.md](wiki/index.md) for synthesized project history and architecture context.

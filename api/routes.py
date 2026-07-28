@@ -21,7 +21,8 @@ CORE_BACKEND_DIR = ROOT_DIR / "backend_python"
 if str(CORE_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(CORE_BACKEND_DIR))
 
-from process_dwf import process_dwg as run_full_pipeline
+from envvars import getenv
+from process_dwg import process_dwg as run_full_pipeline
 from query.engine import CADQueryEngine
 
 from fastapi import Depends
@@ -46,14 +47,14 @@ from .models import (
 )
 
 JOBS_DIR = ROOT_DIR / "data" / "jobs"
-DEFAULT_DOMAIN_PROFILE = os.getenv("DWF_DOMAIN_PROFILE", "building")
+DEFAULT_DOMAIN_PROFILE = getenv("DWG_DOMAIN_PROFILE", "building")
 
 # data/jobs/{job_id}/ is temporary scratch space: raw pipeline artifacts (can
 # reach multiple GB) are downloaded by the user, then swept once durable data
 # (compliance_report -> Postgres, chunks -> Weaviate) has been captured
 # elsewhere. Only runs when Postgres persistence is configured - without it,
 # the filesystem is the only record of a job, so nothing is ever swept.
-_JOB_TTL_HOURS = float(os.getenv("DWF_JOB_TTL_HOURS", "24"))
+_JOB_TTL_HOURS = float(getenv("DWG_JOB_TTL_HOURS", "24"))
 # Safety-net TTL for jobs that never got a rag_status.json at all (e.g.
 # uploaded before RAG ingestion existed, or the job failed before reaching
 # that stage) - don't hold scratch space forever just because RAG never ran.
@@ -424,6 +425,58 @@ def _persist_job_to_db(job_id: str, job_dir: Path, status: str) -> None:
     )
 
 
+def _run_compliance_flow(job_id: str, job_dir: Path, input_path: Path) -> None:
+    """Generate the municipal compliance report for a finished job.
+
+    `process_dwg` is run with skip_compliance=True (its own engine checks interior egress, a
+    different question), so the plot-level planning report comes from the LangGraph flow in
+    backend_python/flow/: certificates out of the DWG's embedded OLE objects, read by Gemini,
+    evaluated against the design. Both halves go through Aspose.CAD.
+
+    Non-fatal by design. Extraction has already succeeded by this point, and the flow depends on
+    things the extraction does not: a Gemini key, network access, and the drawing actually
+    embedding its certificates. A failure here downgrades the job to "no report" rather than
+    discarding a good extraction -- the same treatment RAG ingestion gets below.
+
+    The flow runs in a `compliance/` subdirectory because both orchestrators write a
+    `run_manifest.json`, and the API/Data Viewer expect `process_dwg`'s. Only the two report
+    files are copied up into the job directory, where `_persist_job_to_db`,
+    `_collect_extracted_info` and `/results/{job_id}/raw/compliance_report` already look for them.
+    """
+    if (getenv("DWG_COMPLIANCE_FLOW", "1") or "1").strip().lower() in {"0", "false", "no"}:
+        _append_event(job_id, level="info", message="Compliance flow disabled (DWG_COMPLIANCE_FLOW=0)", stage="Compliance")
+        return
+
+    backend = (getenv("DWG_GUIDELINE_BACKEND", "gemini") or "gemini").strip()
+    try:
+        from flow import run_flow
+
+        _set_status(job_id, "processing", 92, "Generating compliance report")
+        _append_event(job_id, level="info", message="Reading municipal certificates from the drawing",
+                      stage="Compliance", details={"backend": backend})
+
+        flow_dir = job_dir / "compliance"
+        final = run_flow(input_path, job_dir=flow_dir, backend=backend)
+
+        for name in ("compliance_report.json", "compliance_report.pdf"):
+            src = flow_dir / name
+            if src.exists():
+                shutil.copyfile(src, job_dir / name)
+
+        summary = dict(getattr(final.get("report"), "summary", {}) or {})
+        _append_event(
+            job_id, level="info",
+            message=f"Compliance report generated: {summary.get('verdict', 'unknown')}",
+            stage="Compliance", details=summary,
+        )
+    except Exception as exc:  # noqa: BLE001
+        _append_event(
+            job_id, level="warning",
+            message=f"Compliance report not generated (extraction still succeeded): {exc}",
+            stage="Compliance",
+        )
+
+
 def _run_pipeline(job_id: str) -> None:
     job_dir = _job_dir(job_id)
     input_path = job_dir / "input.dwg"
@@ -467,6 +520,8 @@ def _run_pipeline(job_id: str) -> None:
             _set_status(job_id, "failed", 100, "Failed", errors=failure_reasons)
             _persist_job_to_db(job_id, job_dir, "failed")
             return
+
+        _run_compliance_flow(job_id, job_dir, input_path)
 
         _set_status(job_id, "processing", 95, "Aggregating extracted JSON outputs")
         _collect_extracted_info(job_id, job_dir)
@@ -754,6 +809,7 @@ def results_summary(job_id: str, user: dict = Depends(get_current_user)) -> Dict
         "building_knowledge_model": "building_knowledge_model.json",
         "knowledge_graph": "knowledge_graph.json",
         "compliance_report": "compliance_report.json",
+        "compliance_report_pdf": "compliance_report.pdf",
         "processing_report": "processing_report.json",
         "run_manifest": "run_manifest.json",
     }.items():
@@ -825,11 +881,16 @@ _RAW_ARTIFACTS = {
     "extracted_info": "extracted_info.json",
     "run_manifest": "run_manifest.json",
     "compliance_report": "compliance_report.json",
+    "compliance_report_pdf": "compliance_report.pdf",
     "building_spatial_model": "building_spatial_model.json",
     "building_knowledge_model": "building_knowledge_model.json",
     "knowledge_graph": "knowledge_graph.json",
     "page_semantic": "semantic/page_semantic.json",
 }
+
+# Everything here is JSON except the rendered report, so the content type is chosen per file
+# rather than hardcoded - a PDF served as application/json downloads as an unopenable file.
+_ARTIFACT_MEDIA_TYPES = {".pdf": "application/pdf", ".json": "application/json"}
 
 
 @router.get("/results/{job_id}/raw/{artifact}", response_model=None)
@@ -846,7 +907,8 @@ def results_raw(job_id: str, artifact: str, user: dict = Depends(get_current_use
     job_dir = _job_dir(job_id)
     path = job_dir / _RAW_ARTIFACTS[artifact]
     if job_dir.exists() and path.exists():
-        return FileResponse(path, media_type="application/json")
+        media_type = _ARTIFACT_MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")
+        return FileResponse(path, media_type=media_type)
 
     # data/jobs/{job_id}/ is temporary scratch space (see TTL sweep in /upload) -
     # once it's been cleaned up, the compliance_report is only available from
