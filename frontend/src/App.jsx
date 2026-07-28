@@ -177,6 +177,8 @@ function App() {
   const [events, setEvents]                 = useState([]);
   const [busy, setBusy]                     = useState(false);
   const [message, setMessage]               = useState("");
+  const [emailOnComplete, setEmailOnComplete] = useState(false);
+  const [autoOpenEmailModal, setAutoOpenEmailModal] = useState(false);
   const [session, setSession]               = useState(null);
   const firstName                           = deriveFirstNameFromSession(session);
   const [isRecovery, setIsRecovery]         = useState(false);
@@ -366,6 +368,7 @@ function App() {
     pollInFlightRef.current = false;
     setBusy(true); setMessage(""); setResults(null); setEvents([]); lastEventSeqRef.current = 0;
     setRagStatus({ status: "not_started", chunk_count: 0 });
+    setAutoOpenEmailModal(false);
     progressSamplesRef.current = [];
 
     try {
@@ -407,6 +410,9 @@ function App() {
             clearInterval(pollRef.current); pollRef.current = null;
             const data = await fetchSummary(uploaded.job_id);
             setResults({ job_id: uploaded.job_id, ...data });
+            if (emailOnComplete && data?.generated_files?.compliance_report_pdf) {
+              setAutoOpenEmailModal(true);
+            }
             const finalEvents = await fetchEvents(uploaded.job_id, 0);
             setEvents(finalEvents?.events || []);
             lastEventSeqRef.current = finalEvents?.events?.length ? finalEvents.events[finalEvents.events.length - 1].seq || 0 : 0;
@@ -448,7 +454,14 @@ function App() {
     return (
       <div className="layout layout-home">
         <div className="reveal-card" style={{ "--delay": "0ms" }}>
-          <FileUpload selectedFile={selectedFile} onFileSelected={setSelectedFile} onUpload={handleUpload} disabled={busy} />
+          <FileUpload
+            selectedFile={selectedFile}
+            onFileSelected={setSelectedFile}
+            onUpload={handleUpload}
+            disabled={busy}
+            emailOnComplete={emailOnComplete}
+            onEmailOnCompleteChange={setEmailOnComplete}
+          />
         </div>
         <div className="reveal-card" style={{ "--delay": "80ms" }}>
           <ProcessingStatus statusData={statusData} eta={eta} />
@@ -460,7 +473,11 @@ function App() {
           <LiveEventLog events={events} />
         </div>
         <div className="reveal-card reveal-card-full" style={{ "--delay": "320ms" }}>
-          <DownloadableFiles results={results} />
+          <DownloadableFiles
+            results={results}
+            autoOpenEmail={autoOpenEmailModal}
+            onAutoOpenEmailHandled={() => setAutoOpenEmailModal(false)}
+          />
         </div>
       </div>
     );

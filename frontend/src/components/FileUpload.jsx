@@ -27,7 +27,7 @@ function SpinnerIcon() {
   );
 }
 
-function FileUpload({ selectedFile, onFileSelected, onUpload, disabled }) {
+function FileUpload({ selectedFile, onFileSelected, onUpload, disabled, emailOnComplete, onEmailOnCompleteChange }) {
   const inputRef = useRef(null);
   const [isDragActive, setIsDragActive] = useState(false);
 
@@ -90,6 +90,16 @@ function FileUpload({ selectedFile, onFileSelected, onUpload, disabled }) {
           disabled={disabled}
         />
       </div>
+
+      <label className="email-on-complete-check">
+        <input
+          type="checkbox"
+          checked={emailOnComplete}
+          onChange={(e) => onEmailOnCompleteChange(e.target.checked)}
+          disabled={disabled}
+        />
+        Email me the compliance report when it's ready
+      </label>
 
       <div className="upload-footer">
         <span className="file-chip">
