@@ -140,22 +140,44 @@ for this code path). Full 160-test suite still passes unchanged.
   still vulnerable to the same failure mode. For anything where a wrong aggregate answer is
   unacceptable, prefer a structured-query tool call against the source JSON over trusting retrieval
   ranking — not yet built, see [[project-status]] open items.
-- **Separately surfaced, and confirmed real on a post-migration job (not stale pre-Aspose data):** a
-  drawing's raw classified entity count and its deduplicated opening count answer "how many doors/
-  windows" very differently, and window detection looks broken. Checked two jobs: `0f98c27b`
-  (2026-07-21, turned out to predate the Aspose migration commit `f56a4b4` by ~30 minutes — not a valid
-  sample of the current pipeline) and `33861778` (2026-07-22, confirmed post-migration). On
-  `33861778`: `cad_model.json`'s classified `door_count` is **161**, but `building_spatial_model.json`'s
-  deduplicated `openings` array (after opening-detection collapses multiple drawn primitives — leaf,
-  swing arc, frame, tag — into one physical doorway) has only **7** door openings — a real
-  "symbol count vs. physical-object count" gap, not a bug in either number individually. The
-  `spatial_summary` RAG chunk uses the deduplicated count, which is the right one to treat as "the
-  answer" for door totals. **Windows look like an actual bug, not just a units/counting-convention
-  difference**: `cad_model.json`'s classified `window_count` is **0** on this job, even though its own
-  layer table contains `WINDOW`, `A-WIN`, and `WINDOW_TEXT` layers — meaning window entities exist in
-  the source DWG but are never being classified as windows at all, upstream of opening-detection. Likely
-  culprit: `cad/classifier.py` / `cad/layer_classifier.py`'s layer-name matching rules for windows, not
-  `spatial/topology.py`. Not yet investigated further; flagged as an open item in [[project-status]].
+- **Separately surfaced, and confirmed real on a post-migration job (not stale pre-Aspose data), but
+  now itself stale as of the room-detection fix below — see caveat at the end:** a drawing's raw
+  classified entity count and its deduplicated opening count answer "how many doors/windows" very
+  differently, and window detection looks broken. Checked two jobs: `0f98c27b` (2026-07-21, turned out
+  to predate the Aspose migration commit `f56a4b4` by ~30 minutes — not a valid sample of the current
+  pipeline) and `33861778` (2026-07-22, confirmed post-migration). On `33861778`: `cad_model.json`'s
+  classified `door_count` is **161**, but `building_spatial_model.json`'s deduplicated `openings` array
+  (after opening-detection collapses multiple drawn primitives — leaf, swing arc, frame, tag — into one
+  physical doorway) has only **7** door openings — a real "symbol count vs. physical-object count" gap,
+  not a bug in either number individually. The `spatial_summary` RAG chunk uses the deduplicated count,
+  which is the right one to treat as "the answer" for door totals. **Windows look like an actual bug,
+  not just a units/counting-convention difference**: `cad_model.json`'s classified `window_count` is
+  **0** on this job, even though its own layer table contains `WINDOW`, `A-WIN`, and `WINDOW_TEXT`
+  layers — meaning window entities exist in the source DWG but are never being classified as windows at
+  all, upstream of opening-detection. Likely culprit: `cad/classifier.py` / `cad/layer_classifier.py`'s
+  layer-name matching rules for windows, not `spatial/topology.py`. Not yet investigated further;
+  flagged as an open item in [[project-status]].
+- **Room-detection undercount fix (2026-07-28, git `a493cbe`, merged to `main`): the deduplicated door
+  count above (7 on job `33861778`) predates this fix and should not be trusted as-is.** GitHub issue
+  #5 found `detect_rooms()` in `spatial/rooms.py` required an *entire connected component* of the wall
+  graph to be degree-2 everywhere (one single closed loop with zero branching) before it would emit any
+  room polygons — any T/X-junction where an interior partition wall met another wall, normal in
+  essentially any real multi-room floor plan, discarded the whole connected component, not just that
+  junction. Only rooms forming a fully isolated, junction-free loop survived (on a real job: 175
+  classified ROOM entities → the chat assistant reported 26 rooms). This cascaded downstream because
+  `detect_spatial_containment()` only attaches doors/windows to rooms that got a polygon — so doors
+  belonging to any undetected room never got a `room_id` and never appeared in per-room data (963
+  classified DOOR entities → chat manually summed 58 from the 7 rooms it could see). **Fixed** by
+  replacing the whole-component degree-2 check with `shapely.ops.polygonize()` (proper planar-face
+  extraction, correct regardless of how many other walls touch a room's junctions);
+  `backend_python/tests/test_room_detection.py` added, including a regression test for the exact
+  shared-wall T-junction case (old: 0 rooms; new: 2). Separately, `rag/generator.py`'s system prompt now
+  explicitly tells the model that `project`/`page`/`spatial_summary`/`compliance_summary` chunks are
+  authoritative totals and per-entity chunks are a partial sample, to stop it from re-deriving (and
+  under-counting) aggregates it already had. **Practical implication: any job processed before
+  2026-07-28 — including `33861778`, cited above — has room/door-attribution data baked in from the old
+  buggy algorithm and is not auto-regenerated; the 161-vs-7 door gap and the window-count-0 finding
+  above should be re-verified against a job reprocessed after this fix before being treated as current.**
 
 ## 5. API / job lifecycle
 

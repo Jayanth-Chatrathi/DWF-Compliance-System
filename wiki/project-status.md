@@ -85,8 +85,8 @@ pipeline) that these later docs supersede. **Do not treat `PROJECT_STATUS.md` as
   reflected on this page until now.
 - **Test suite**: 160 passed, 0 failed (`python -m pytest tests -q` from `backend_python/`, re-run
   2026-07-28). Matches the count reported in `wiki/log.md`'s 2026-07-21 DWG-migration entry.
-- **Account-wide Postgres persistence** (branch `feature/account-persistence`, not yet merged to
-  `main`): `dwf_jobs`/`dwf_chat_messages` tables in the team's shared Supabase project, written via
+- **Account-wide Postgres persistence** (branch `feature/account-persistence`, **merged to `main`
+  2026-07-28**): `dwf_jobs`/`dwf_chat_messages` tables in the team's shared Supabase project, written via
   `api/db.py` (service-role key, bypasses RLS). Only `compliance_report.json` is durably persisted per
   job; raw pipeline artifacts remain local scratch files under a TTL sweep. Chat turns persist
   per-message. See [[pipeline]] section 5 and [[architecture]]'s "Account-wide persistence" note.
@@ -94,14 +94,26 @@ pipeline) that these later docs supersede. **Do not treat `PROJECT_STATUS.md` as
   spatial/compliance totals) — see [[pipeline]] section 4's retrieval-accuracy-fix note. **Still open**:
   no fix yet for aggregate questions without a precomputed summary chunk (e.g. total wall count) — those
   remain vulnerable to the same failure mode retrieval ranking previously caused for doors/rooms.
-- **Open data-quality bug, not yet investigated**: window classification returns `window_count: 0` in
-  `cad_model.json` on at least one real post-migration job (`33861778`, 2026-07-22) despite the source
-  DWG having `WINDOW`/`A-WIN`/`WINDOW_TEXT` layers — windows appear to never be classified at all,
-  independent of the RAG fix above. Likely in `cad/classifier.py` or `cad/layer_classifier.py`. Doors
-  are detected but with a large, expected symbol-vs-physical-object gap between classified entity count
-  and deduplicated opening count (161 vs. 7 on the same job) — not itself a bug, just two different
-  numbers answering two different questions; the deduplicated count is the one RAG surfaces as "the"
-  door count.
+- **Room-detection undercount fixed (2026-07-28, git `a493cbe`, merged to `main`) — GitHub issue #5**:
+  `spatial/rooms.py::detect_rooms()` discarded an entire wall-graph connected component the moment any
+  node in it had degree 3+ (a T/X-junction, normal wherever two interior walls meet) instead of just
+  skipping that junction, so only fully isolated single-loop rooms were ever detected — a real job with
+  175 classified ROOM entities was reported as 26 rooms by chat, and doors belonging to undetected rooms
+  never got attached to any room (963 classified DOOR entities → chat manually summed only 58 from the 7
+  rooms it could see). Fixed via `shapely.ops.polygonize()` planar-face extraction; regression test
+  added (`backend_python/tests/test_room_detection.py`). Separately, `rag/generator.py`'s system prompt
+  now tells the model to prefer precomputed summary-chunk totals over manually summing a partial sample
+  of per-entity chunks — a second, independent contributor to the same wrong-total symptom. See
+  [[pipeline]] section 4 for the full writeup.
+- **Open data-quality bug, not yet investigated, and evidence now stale — needs re-verification on a
+  post-2026-07-28 job**: window classification returns `window_count: 0` in `cad_model.json` on job
+  `33861778` (2026-07-22) despite the source DWG having `WINDOW`/`A-WIN`/`WINDOW_TEXT` layers — windows
+  appear to never be classified at all, independent of the RAG fix above. Likely in `cad/classifier.py`
+  or `cad/layer_classifier.py`. Doors on that same job showed a large gap between classified entity
+  count and deduplicated opening count (161 vs. 7) — plausibly a real symbol-vs-physical-object gap as
+  originally assessed, but `33861778` was processed **before** the room-detection fix above, and door
+  attribution as well as opening counts flow through the same `spatial/` pipeline that fix touched, so
+  neither number on this job should be trusted as current until it's reprocessed.
 - **Global cross-job chat** ([[DWF-Global-Chat-Scope]] in the Obsidian vault) is still scoped-only, not
   built — persistence landing this session (`dwf_jobs` in Postgres) is relevant future infrastructure
   for it but wasn't built with that in mind.

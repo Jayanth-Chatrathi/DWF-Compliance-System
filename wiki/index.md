@@ -7,7 +7,31 @@ sources: []
 
 Synthesized project knowledge base for DWF-Compliance-System. Start here each session.
 
-**Latest, as of 2026-07-28 (branch `feature/account-persistence`, not yet merged to `main`):** two
+**Latest, as of 2026-07-28 (git `a493cbe`, merged to `main`): room detection was undercounting
+rooms by ~7x, and the RAG chat inherited the error.** GitHub issue #5 (filed by a teammate, Nav
+Yadav) reported that on a real job with 175 classified ROOM entities and 963 classified DOOR
+entities, the chat assistant reported only 26 rooms, and manually summed doors from the 7 rooms it
+had visibility into (58) instead of quoting the real total. Two independent root causes, both
+fixed in the same commit: (1) `backend_python/spatial/rooms.py::detect_rooms()` required an
+*entire connected component* of the wall graph to be degree-2 everywhere (one clean closed loop) —
+any T/X-junction where an interior partition wall met another wall (normal in essentially any
+real multi-room floor plan) discarded the whole component, not just that junction, so only fully
+isolated single-loop rooms survived. Fixed by switching to `shapely.ops.polygonize()` for proper
+planar-face extraction; `shapely>=2.0` added to `requirements.txt`. (2) `rag/generator.py`'s system
+prompt never told the model that `project`/`page`/`spatial_summary`/`compliance_summary` chunks are
+authoritative project-wide totals and per-entity chunks are a non-exhaustive sample — so even with
+the correct aggregate already force-included in context (see the 2026-07-28 retrieval fix below),
+the model would still show its work by manually summing a handful of rooms instead of quoting the
+number it had. New regression test `backend_python/tests/test_room_detection.py` covers the exact
+shared-wall T-junction case (old code: 0 rooms detected; new code: 2). **Important caveat for
+anyone using previously-processed jobs, including job `33861778` cited elsewhere on this page and
+in [[pipeline]]/[[project-status]]: jobs processed before this fix (commit `a493cbe`, 2026-07-28)
+have `building_spatial_model.json`/`building_knowledge_model.json` baked with the old undercounted
+room data and are not auto-regenerated — any room-count-dependent number from before this date
+should be treated as stale until that job is reprocessed.** See [[pipeline]] section 4 and
+[[project-status]] for detail.
+
+**As of 2026-07-28 (branch `feature/account-persistence`, merged to `main`):** two
 things landed this session, both on top of the DWG/Aspose pipeline described below (untouched by
 either): (1) **account-wide Postgres persistence** — a `dwf_jobs`/`dwf_chat_messages` schema in the
 team's shared Supabase project plus `api/db.py`, so compliance reports and chat history survive backend

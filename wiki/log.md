@@ -227,3 +227,37 @@ upstream of opening detection. Not yet investigated further. Updated `wiki/pipel
 correcting the 2026-07-21 section's stale DXF-first/CloudConvert claim - that section predated the
 same day's later DWG/Aspose migration commit and was never updated to match, even though
 `wiki/architecture.md`/`wiki/pipeline.md`/`wiki/log.md` already had it right).
+
+## [2026-07-28] ingest | Room-detection undercount fix (GitHub issue #5, git `a493cbe`)
+
+Read GitHub issue #5 ("Room detection undercounts rooms ~7x on multi-room buildings; RAG chat
+gives wrong totals", filed by teammate Nav Yadav) and its fix commit `a493cbe`, merged straight to
+`main` (this repo's convention of merging feature branches with explicit merge commits was
+bypassed for this one - it landed directly). Two independent root causes: (1)
+`backend_python/spatial/rooms.py::detect_rooms()` required an entire wall-graph connected
+component to be degree-2 everywhere before emitting any room polygon - any T/X-junction where an
+interior partition wall met another wall (normal in real multi-room floor plans) discarded the
+whole component, not just that junction, so only fully isolated single-loop rooms survived (real
+job: 175 classified ROOM entities -> chat reported 26 rooms). This cascaded because
+`detect_spatial_containment()` only attaches doors/windows to rooms that got a polygon, so doors in
+undetected rooms never got a `room_id` (963 classified DOOR entities -> chat manually summed only
+58 from the 7 rooms it could see). Fixed by switching to `shapely.ops.polygonize()` for planar-face
+extraction; `shapely>=2.0` added to `requirements.txt`; regression test added
+(`backend_python/tests/test_room_detection.py`, covers the exact shared-wall T-junction case: old
+code 0 rooms, new code 2). (2) Independently, `backend_python/rag/generator.py`'s system prompt
+never told the model that `project`/`page`/`spatial_summary`/`compliance_summary` chunks are
+authoritative totals vs. per-entity chunks being a partial sample, so even with the correct
+aggregate already force-included in retrieval context (this session's earlier 2026-07-28 retrieval
+fix), the model would still manually sum a small sample instead of quoting the number it had.
+
+Updated `wiki/index.md` (new top banner, superseding the persistence/RAG-retrieval banner as
+"latest"), `wiki/pipeline.md` section 4 (new bullet on the fix, plus an added staleness caveat on
+the existing 161-vs-7-doors/window-count-0 bullet - both of those numbers came from job `33861778`,
+processed 2026-07-22, which predates this fix and flows through the same `spatial/` pipeline code
+that changed), and `wiki/project-status.md` (new bullet in the "Verified directly against code
+(2026-07-28)" section, account-persistence bullet updated to reflect it's now merged to `main` per
+this session's earlier merge, and the window/door bug bullet marked as needing re-verification on a
+post-fix job before being trusted). Explicit note for future readers: any job processed before
+2026-07-28 (commit `a493cbe`) has room/door-attribution data baked into
+`building_spatial_model.json`/`building_knowledge_model.json` from the old buggy algorithm and is
+not auto-regenerated - reprocess before trusting room or door counts from an old job.
