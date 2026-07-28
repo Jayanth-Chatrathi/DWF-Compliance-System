@@ -1,6 +1,6 @@
 ---
 tags: [pipeline, extraction, compliance]
-sources: [README.md, SETUP.md, backend_python/dwg/parser.py, backend_python/process_dwg.py, backend_python/dwg/ole_rasters.py, backend_python/design/dwg_reader.py, backend_python/design/annotations.py, backend_python/flow/nodes.py, backend_python/guidelines/extractor.py]
+sources: [README.md, SETUP.md, backend_python/dwg/parser.py, backend_python/process_dwg.py, backend_python/dwg/ole_rasters.py, backend_python/design/dwg_reader.py, backend_python/design/annotations.py, backend_python/design/site_geometry.py, backend_python/flow/nodes.py, backend_python/flow/graph.py, backend_python/guidelines/extractor.py, backend_python/compliance/plot_engine.py, backend_python/compliance/engine.py, api/routes.py]
 ---
 
 # Pipeline detail
@@ -24,12 +24,27 @@ The flow was still CloudConvert-based until 2026-07-28; it is now DWG-only:
 DWG ─┬─ read_drawing  (dwg/ole_rasters.py → LibreDWG → embedded certificate images)
      └─ parse_design  (design/dwg_reader.py → Aspose.CAD → DesignModel)
         → extract_rules (guidelines/ → Gemini vision → PlanningRules)
+        → measure_site  (design/site_geometry.py → dxf_semantic.json → SiteGeometry)
         → evaluate      (compliance/plot_engine.py)
         → report        (report/pdf.py)
 ```
 
 `run_flow.py drawing.dwg --backend gemini` writes `extraction.json`, `design.json`, `rules.json`,
-`compliance_report.json/.pdf` and `run_manifest.json` into the job dir.
+`compliance_report.json/.pdf` and `run_manifest.json` into the job dir — plus `site_geometry.json`
+when `--extraction-dir` was given and the plot geometry reconciled.
+
+**`measure_site` — how extraction output reaches the report (added 2026-07-29).** Until this node
+existed, *none* of `process_dwg.py`'s output reached the compliance report at all: the flow re-read
+the DWG from scratch and every finding came from text annotations plus certificate OCR. `_run_pipeline`
+runs `process_dwg` first and the flow second, so the extraction artifacts are already on disk in
+`data/jobs/{job_id}/` — the flow simply was not given the path. It now is, as
+`run_flow(..., extraction_dir=job_dir)` from `api/routes.py::_run_compliance_flow`. The node reads
+`dxf_semantic.json`, finds the plot boundary polygon and the building outline drawn inside it, and
+returns clear distance per plot edge, built-up area and coverage. It must run *after* `extract_rules`
+because a candidate plot polygon is only adopted if it agrees with the certificate's own stated plot
+area or dimensions — geometry that cannot be corroborated fails closed to the annotation path rather
+than silently replacing it. `extraction_dir` is optional throughout, so `run_flow.py` on a bare DWG
+behaves exactly as it did before.
 
 **Where the certificates come from.** They are *not* `IMAGEDEF` / `CadRasterImage` references (those
 store only an external filename — the image files are not shipped with the DWG) and not
@@ -181,11 +196,76 @@ for this code path). Full 160-test suite still passes unchanged.
 
 ## 4. Compliance evaluation
 
-- `backend_python/compliance/` (`engine.py`, `models.py`, `report.py`, `rules.py`) evaluates the
-  knowledge model against compliance rules, producing `compliance_report.json`. `backend_python/
-  regulations/` is **not** part of this — it's a single example config file
-  (`ocr_rules.example.json`), not an implementation package; drop it from the "evaluation layer" mental
-  model.
+- `backend_python/compliance/` holds **two** engines answering different questions. `plot_engine.py`
+  evaluates the municipal *plot planning* rules (height, use, mezzanine, setback, parking, corridor
+  frontage, coverage, plot corroboration) against a `DesignModel` + `PlanningRules`, and is what
+  produces the `compliance_report.json` the app and the PDF actually use — it runs inside the flow
+  (§0). `engine.py` evaluates the *knowledge model* for interior egress (corridor/door widths, exit
+  presence, accessibility clearance) using `rules.py`'s thresholds; it is currently **disabled**
+  (`process_dwg` runs with `skip_compliance=True`) and should stay that way — see the note below.
+  Both emit the same `compliance.models.ComplianceReport` shape. `backend_python/regulations/` is
+  **not** part of this — it's a single example config file (`ocr_rules.example.json`), not an
+  implementation package; drop it from the "evaluation layer" mental model.
+- **Geometry-backed plot rules (2026-07-29, branch `feature/geometry-backed-compliance`).** Three of
+  `plot_engine.py`'s findings are now measured rather than read off text, via `measure_site` (§0):
+  - `R-PLOT-SETBACK` reports the clear distance from the plot boundary to the building outline for
+    **every** plot edge, at 0.85 confidence, instead of the modal value of the SETBACK callouts at
+    0.6 with a "verify manually" note. This is not a cosmetic upgrade: on the sample submission the
+    24 SETBACK callouts are modally 3 m and the old rule **passed**, while the measured clearances
+    are 3.000 / 0.000 / 0.000 / 1.930 m and the rule now **fails**. A callout states a design
+    dimension; it is not the minimum clear setback. Because the conditions exempt the road frontage
+    and geometry cannot say which edge that is, the rule exempts the single most favourable edge and
+    tests the rest — so a FAILED verdict holds under every possible frontage assignment. Certificate
+    conditions permitting construction adjacent to a neighbouring plot are quoted in the
+    recommendation but deliberately **not** applied automatically (matching requires both a proximity
+    word and a boundary word: on the sample, matching either alone pulls in "…(QR Code attached)").
+  - `R-PLOT-COVERAGE` reports measured built-up area within the plot and the resulting percentage
+    (518.64 m² of 645.00 m², 80.4% on the sample) instead of `NOT_APPLICABLE` / "built-up percentage
+    not found in vector text". It stays informational — the coverage cap lives in the approved
+    area-requirements manual, not the plot conditions — but there is now a number to check.
+  - `R-PLOT-AREA-CORROBORATION` is new: does the drawing's plot boundary agree with the certificate's
+    stated area and dimensions? It catches a failure mode nothing else here would — a DWG embeds the
+    *neighbours'* certificates too (§0), so the OCR step can pair a design with the wrong one. On the
+    sample both independently give 645.00 m² / 30.0 × 21.5 m, so it passes at 0.95.
+  Each falls back to the previous annotation-derived behaviour when the geometry is unavailable or
+  cannot be reconciled, so the report degrades in confidence rather than in correctness. The measured
+  polygons are written to `site_geometry.json` and exposed as a downloadable artifact, so any
+  measured finding is auditable back to the entity ids it came from.
+- **Two latent bugs this surfaced, both about numbers being silently dropped.** (1) `report/pdf.py`
+  picked evidence values by `or`-chaining (`ev.get("observed") or ev.get("observed_m") or ...`),
+  which drops a measured clearance of `0.0` as falsy — precisely the finding most worth printing.
+  Replaced with a presence check. (2) `rag/chunker.py::_chunk_compliance` read only `engine.py`'s
+  millimetre `measured`/`required` evidence keys, so every one of `plot_engine.py`'s findings reached
+  the retriever as a bare status with no number attached — the chat assistant could not quote a
+  setback or coverage figure the report already had. It now also reads `observed_m`/`required_m`
+  (metres) and `observed_pct`. Both were pre-existing, and both only became visible once there were
+  real measurements to lose.
+- **Why the egress engine stays disabled, measured rather than assumed.** Running `engine.py` against
+  a real job's `building_knowledge_model.json` (job `c2d1b079`) produces **501 evaluations, 255 of
+  them FAILED**, and essentially all of the failures are artifacts of upstream data quality, not
+  design defects. `R-DOOR-MIN-WIDTH` fails 160 times because `cad_model.json`'s DOOR entities are
+  individual primitives of a door *symbol* (median bounding-box long side **76.6 mm**; 963 of them
+  for a couple of dozen real doors), so `_derive_width_from_geometry` returns ~50 mm against a 900 mm
+  rule. `R-EMERGENCY-EXIT-PRESENCE` fails 95 times because room→door attribution is empty — the
+  spatial model itself warns that **1515 of 2339** door/window entities matched no wall.
+  `R-ACCESSIBILITY-CLEARANCE` "passes" 199 times at the sentinel `99999.0`, which means *no obstacles
+  found*, i.e. a vacuous pass. `R-CORRIDOR-MIN-WIDTH` is `NOT_APPLICABLE` because polygonized rooms
+  are named `room_001`…`room_102` and carry no labels at all. Merging this into the municipal report
+  would flip a CONDITIONAL verdict to NON_COMPLIANT on fabricated failures. **The blocker is the data,
+  not the engine** — fixing it means fixing opening detection and room labelling upstream (see the
+  next bullet), not re-enabling `skip_compliance`.
+- **Why room labels cannot currently be joined to room geometry (verified 2026-07-29).** Two
+  independent gaps. (1) `cad_model.json`'s 2,748 `text_labels` all carry `position: [0, 0]` — a real
+  bug; the same TEXT/MTEXT entities have correct `insert` coordinates in `dxf_semantic.json` — and
+  `entity_registry.json` contains only LINE/POLYLINE/ARC/CIRCLE/SPLINE, no text at all, so the
+  knowledge model's rooms are structurally anonymous. (2) Even with positions the join fails today:
+  point-in-polygon of all 13 tenancy labels (SHOP-01…04, STORE, STUDIO, MEZZANINE-01…04) against all
+  102 detected room polygons yields **zero** hits, because the polygonizer is not finding the
+  tenancies. In the ground-floor-plan region it produces 57 faces from 3,193 wall edges, the largest
+  a 52 m² sliver 1.54 m wide, the rest toilet-sized (1.7–16 m²) and wall-cavity slivers — while the
+  actual shops are 50–57 m² each. Geometry-derived room and unit counts are therefore **not**
+  available, and the annotation-derived unit list remains authoritative. This is the main open lead
+  for extending geometry backing beyond the plot rules; see [[project-status]].
 - `backend_python/rag/` (`chunker.py`, `embedder.py`, `engine.py`, `generator.py`, `ingester.py`,
   `retriever.py`, `store.py`) and `backend_python/query/` (`engine.py`, `planner.py`) implement a
   complete retrieval-augmented query/chat layer over the knowledge model — confirmed built, not a stub,

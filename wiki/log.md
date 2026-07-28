@@ -610,3 +610,79 @@ Left `flow/graph.py`'s `read_drawing`/`parse_design` sequential as-is; its own d
 documents this as a known, deliberately-not-taken parallelization opportunity (kept sequential for
 deterministic ordering), and it's a much smaller win than the OCR loop. Updated `wiki/pipeline.md`
 section 0 with a new "Concurrency, added 2026-07-28" paragraph.
+
+## [2026-07-29] ingest | Geometry-backed plot compliance: the extraction pipeline finally reaches the report
+
+Prompted by "make the municipal compliance report actually use the extraction pipeline's geometry
+outputs — right now it ignores all of them." Confirmed the premise first: `_run_pipeline` runs
+`process_dwg` with `skip_compliance=True` and then the LangGraph flow, and the flow re-read the DWG
+from scratch, so every finding came from text annotations plus certificate OCR. Nothing read
+`relation_graph.json` except a download button and the raw-artifact route. The flow was never given
+the job dir, even though `process_dwg` finishes first and leaves every artifact on disk.
+
+Before designing, measured what the geometry could actually support, because the obvious plan —
+re-enable `compliance/engine.py` and merge both reports — turned out to be actively harmful. Run
+against job `c2d1b079`'s real `building_knowledge_model.json` it produces **501 evaluations, 255
+FAILED**, essentially all spurious: `R-DOOR-MIN-WIDTH` fails 160 times because DOOR entities are
+individual primitives of door *symbols* (median bbox long side 76.6 mm, 963 of them), 
+`R-EMERGENCY-EXIT-PRESENCE` fails 95 times because room→door attribution is empty (the spatial model
+warns 1515 of 2339 openings matched no wall), `R-ACCESSIBILITY-CLEARANCE` "passes" 199 times at the
+`99999.0` no-obstacles sentinel, and `R-CORRIDOR-MIN-WIDTH` is N/A because polygonized rooms have no
+labels. Merging that would flip CONDITIONAL to NON_COMPLIANT on fabricated failures. Also verified
+that room labels cannot be joined to room geometry at all today: `cad_model.json`'s 2,748 text labels
+all carry `position: [0, 0]` (the same entities have correct `insert` coordinates in
+`dxf_semantic.json`) and `entity_registry.json` contains no text; and point-in-polygon of all 13
+tenancy labels against all 102 room polygons yields zero hits, because the polygonizer finds slivers
+and toilet-sized faces rather than the 50–57 m² shops.
+
+What *is* solid is the plot layer. The sample drawing has a layer literally named `plot` holding 8
+copies of a 30.000 × 21.500 m = 645.00 m² rectangle — matching the certificate's `area_sqm: 645.0`
+and `dimensions_m {front: 30.0, side: 21.5}` exactly, from a completely independent source — plus 10
+building-outline polygons nested inside them. Built `design/site_geometry.py` to measure them
+(shapely, already a dependency), reconciling the plot polygon against the certificate before adopting
+it, and pairing it with the building outline by largest intersection area rather than strict
+containment: on this drawing the outline deliberately oversails the front boundary and touches two
+others, so strict containment finds nothing. Agreement across the 8 views is reported as a confidence
+signal (built-up area 499.5–518.64 m², a 3.7% spread).
+
+Wired it in as a new `measure_site` node between `extract_rules` and `evaluate` — after the rules,
+because the certificate is what the polygon is reconciled against — fed by a new optional
+`extraction_dir` on `run_flow`, passed as `job_dir` from `api/routes.py::_run_compliance_flow` and as
+`--extraction-dir` on the CLI. `warnings` stays single-writer so the DAG still needs no channel
+reducer; `measure_site`'s caveats are folded into the manifest from the `SiteGeometry` instead.
+
+Rule changes in `compliance/plot_engine.py`, all with the previous annotation path preserved as
+fallback: `R-PLOT-SETBACK` now reports measured clear distance per plot edge at 0.85 confidence,
+`R-PLOT-COVERAGE` reports measured built-up area and percentage, and a new 8th rule
+`R-PLOT-AREA-CORROBORATION` cross-checks the drawing against the certificate (which catches a real
+failure mode — a DWG embeds the neighbours' certificates too, so OCR can pair the wrong one).
+**The headline result: the setback rule flips from PASSED (0.6, "verify manually") to FAILED (0.85).**
+The 24 SETBACK callouts are modally 3 m, but measured clearances are 3.000 / 0.000 / 0.000 / 1.930 m
+against a required 3.0 m side/rear. Because the conditions exempt the road frontage and geometry
+cannot say which edge that is, the rule exempts the single most favourable edge and tests the rest —
+so the failure holds under every possible assignment. Per the user's decision, the certificate's
+"Adjacent to the neighboring plot" condition is quoted in the recommendation but not applied
+automatically; matching it requires both a proximity word and a boundary word, since matching either
+alone pulls in "…(QR Code attached)" and "matches the adjacent building in… architectural style".
+
+Also fixed two latent bugs this surfaced, both dropping numbers silently, both pre-existing and both
+only visible once there were real measurements to lose. `report/pdf.py` picked evidence values by
+`or`-chaining, which drops a measured clearance of `0.0` — exactly the finding most worth showing;
+replaced with a presence check. And `rag/chunker.py::_chunk_compliance` read only `engine.py`'s
+millimetre `measured`/`required` keys, so every `plot_engine.py` finding reached the retriever as a
+bare status with no number attached — the chat assistant could not quote a setback or coverage figure
+the report already had; it now also reads `observed_m`/`required_m` and `observed_pct`, covered by a
+new `tests/test_rag_chunker_compliance.py`. The PDF gains a "Measured from the drawing's geometry"
+block and a method note that distinguishes measured from annotation-derived findings.
+
+Verified end to end by running the real graph twice on job `c2d1b079`'s DWG: with `--extraction-dir`
+(NON_COMPLIANT, setback FAILED at 85%, coverage 80.41%, corroboration PASSED at 95%, writes
+`site_geometry.json`) and without (CONDITIONAL, unchanged 0.6-confidence behaviour, no
+`site_geometry.json`). Suite **231 passed / 1 skipped**, up from 179 — new
+`tests/test_site_geometry.py` (19), `tests/test_plot_engine.py` (22, the file did not exist before)
+and `tests/test_rag_chunker_compliance.py` (7), plus 4 flow-wiring tests.
+
+Updated `wiki/pipeline.md` (§0 `measure_site`, §4 rewritten with both engines, the geometry-backed
+rules, and the two measured blockers), `wiki/architecture.md` (job artifacts — `site_geometry.json`),
+`wiki/project-status.md` (new "Verified directly against code (2026-07-29)" section and a rewritten
+next-check section giving the dependency order for going further), and `wiki/index.md` (top banner).

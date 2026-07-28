@@ -458,6 +458,12 @@ def _run_compliance_flow(job_id: str, job_dir: Path, input_path: Path) -> None:
     `run_manifest.json`, and the API/Data Viewer expect `process_dwg`'s. Only the two report
     files are copied up into the job directory, where `_persist_job_to_db`,
     `_collect_extracted_info` and `/results/{job_id}/raw/compliance_report` already look for them.
+
+    `process_dwg` has already finished by this point, so its extraction artifacts are on disk in
+    `job_dir` -- that is what `extraction_dir` hands the flow. The flow's `measure_site` node
+    reads `dxf_semantic.json` from there to back the setback and coverage rules with measured
+    plot geometry; if extraction produced nothing usable the flow falls back to the
+    annotation-derived values on its own.
     """
     if (getenv("DWG_COMPLIANCE_FLOW", "1") or "1").strip().lower() in {"0", "false", "no"}:
         _append_event(job_id, level="info", message="Compliance flow disabled (DWG_COMPLIANCE_FLOW=0)", stage="Compliance")
@@ -472,9 +478,12 @@ def _run_compliance_flow(job_id: str, job_dir: Path, input_path: Path) -> None:
                       stage="Compliance", details={"backend": backend})
 
         flow_dir = job_dir / "compliance"
-        final = run_flow(input_path, job_dir=flow_dir, backend=backend)
+        final = run_flow(input_path, job_dir=flow_dir, backend=backend, extraction_dir=job_dir)
 
-        for name in ("compliance_report.json", "compliance_report.pdf"):
+        # site_geometry.json only exists when the plot geometry reconciled against the
+        # certificate; it is copied up too so the measured setback/coverage figures behind the
+        # report's findings are auditable from the Documents page like the report itself.
+        for name in ("compliance_report.json", "compliance_report.pdf", "site_geometry.json"):
             src = flow_dir / name
             if src.exists():
                 shutil.copyfile(src, job_dir / name)
@@ -862,9 +871,12 @@ def results_summary(job_id: str, user: dict = Depends(get_current_user)) -> Dict
             "warning_count": len(report.get("warnings") or []),
         }
 
-    # Same artifact list _collect_extracted_info() tracks, but just a stat() call per file -
-    # no content read, so this stays cheap regardless of how large the files are. Sizes power
-    # the Documents page's per-file size display for the download-only side list.
+    # The artifact list _collect_extracted_info() tracks plus site_geometry.json, but just a
+    # stat() call per file - no content read, so this stays cheap regardless of how large the
+    # files are. Sizes power the Documents page's per-file size display for the download-only
+    # side list. site_geometry.json is listed here but deliberately not bundled into
+    # extracted_info.json: it is the evidence behind the report's measured setback/coverage
+    # findings, so it needs to be downloadable, but nothing reads it as structured data.
     generated_files: Dict[str, Any] = {}
     for key, filename in {
         "dxf_semantic": "dxf_semantic.json",
@@ -877,6 +889,7 @@ def results_summary(job_id: str, user: dict = Depends(get_current_user)) -> Dict
         "knowledge_graph": "knowledge_graph.json",
         "compliance_report": "compliance_report.json",
         "compliance_report_pdf": "compliance_report.pdf",
+        "site_geometry": "site_geometry.json",
         "processing_report": "processing_report.json",
         "run_manifest": "run_manifest.json",
     }.items():
@@ -949,6 +962,7 @@ _RAW_ARTIFACTS = {
     "run_manifest": "run_manifest.json",
     "compliance_report": "compliance_report.json",
     "compliance_report_pdf": "compliance_report.pdf",
+    "site_geometry": "site_geometry.json",
     "building_spatial_model": "building_spatial_model.json",
     "building_knowledge_model": "building_knowledge_model.json",
     "knowledge_graph": "knowledge_graph.json",

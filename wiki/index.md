@@ -7,7 +7,31 @@ sources: []
 
 Synthesized project knowledge base for DWF-Compliance-System. Start here each session.
 
-**Latest, as of 2026-07-28 (git `7c2cf85`, GitHub issue #8): account persistence is now org-scoped,
+**Latest, as of 2026-07-29 (branch `feature/geometry-backed-compliance`): the compliance report uses
+the extraction pipeline's geometry for the first time, and the sample plot's setback rule flips from
+PASSED to FAILED as a result.** Until now *none* of `process_dwg.py`'s output reached the report —
+the LangGraph flow re-read the DWG from scratch and every finding came from text annotations plus
+certificate OCR, while `relation_graph.json` and the knowledge/spatial models were read by nothing
+but a download button. A new `measure_site` node (`design/site_geometry.py`) reads `dxf_semantic.json`
+out of the extraction job dir, finds the plot boundary and the building outline, and reconciles the
+plot against the certificate's own stated area/dimensions before trusting it. `R-PLOT-SETBACK` and
+`R-PLOT-COVERAGE` are now measured at 0.85 confidence, and a new 8th rule
+`R-PLOT-AREA-CORROBORATION` cross-checks drawing against certificate (which matters because a DWG
+embeds the *neighbours'* certificates too, so OCR can pair the wrong one). **The substantive change:
+the 24 SETBACK callouts are modally 3 m and the old rule passed, but the measured clear distances to
+the four plot edges are 3.000 / 0.000 / 0.000 / 1.930 m against a required 3.0 m — a callout states a
+design dimension, not the minimum clear setback.** Coverage went from `NOT_APPLICABLE` to a measured
+518.64 m² of 645.00 m² (80.4%). Every rule falls back to the previous annotation-derived behaviour
+when the geometry is absent or cannot be reconciled, so the report degrades in confidence, not
+correctness. **Two upstream blockers were measured, not assumed, and stop this going further:**
+`compliance/engine.py`'s egress rules must stay disabled (501 evaluations / 255 FAILED on a real job,
+essentially all artifacts of door *symbol* primitives and empty room→door attribution), and room
+labels cannot be joined to room geometry at all (all 2,748 `cad_model.json` text positions are
+`[0,0]`, `entity_registry.json` has no text, and zero of 13 tenancy labels fall inside any of the 102
+detected room polygons). Suite **231 passed / 1 skipped**, up from 179. See [[pipeline]] §0 and §4,
+and [[project-status]] for the dependency order for going further.
+
+**As of 2026-07-28 (git `7c2cf85`, GitHub issue #8): account persistence is now org-scoped,
 not user-scoped, and a real BCNF violation got fixed along the way.** `dwf_jobs`/`dwf_chat_messages`
 previously only ever scoped data to the uploading `user_id` — a teammate's scan was invisible to
 anyone else at the same firm, and `POST /chat/{job_id}` had no ownership check at all. PR #6's

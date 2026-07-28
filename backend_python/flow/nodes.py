@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from compliance.plot_engine import evaluate_plot_compliance
-from design import read_design
+from design import read_design, read_site_geometry
 from dwg.ole_rasters import extract_dwg_rasters
 from guidelines import extract_planning_rules
 from report import render_report
@@ -65,9 +65,37 @@ def extract_rules_node(state: FlowState) -> Dict[str, Any]:
     return {"rules": rules}
 
 
+def measure_site_node(state: FlowState) -> Dict[str, Any]:
+    """Measure the plot boundary and building outline from the extraction artifacts.
+
+    Runs after `extract_rules` because the certificate's plot area/dimensions are what a
+    candidate plot polygon is reconciled against -- geometry is only trusted when the two
+    independent sources agree. Optional at every step: with no `extraction_dir`, no
+    `dxf_semantic.json`, or no reconcilable polygon, this yields None and the evaluators fall
+    back to the annotation-derived setback and coverage exactly as before.
+    """
+    rules = state["rules"]
+    dims = [v for v in (rules.plot.dimensions_m or {}).values() if isinstance(v, (int, float))]
+    site = read_site_geometry(
+        state.get("extraction_dir"),
+        plot_area_sqm=rules.plot.area_sqm,
+        plot_dimensions_m=dims,
+    )
+    if site is None:
+        LOGGER.info("measure_site: no reconcilable plot geometry; using annotation-derived values")
+        return {"site": None}
+
+    _write_json(Path(state["job_dir"]) / "site_geometry.json", site.to_dict())
+    LOGGER.info("measure_site: plot=%.2f m2 built-up=%.2f m2 coverage=%.1f%% clearances=%s",
+                site.plot_area_sqm, site.built_up_area_sqm, site.coverage_pct, site.clearances_m())
+    # `warnings` stays single-writer (parse_design) so the DAG needs no channel reducer; the run
+    # manifest folds this node's caveats in from the SiteGeometry itself.
+    return {"site": site}
+
+
 def evaluate_node(state: FlowState) -> Dict[str, Any]:
     """Evaluate the design against the rules into a ComplianceReport."""
-    report = evaluate_plot_compliance(state["design"], state["rules"])
+    report = evaluate_plot_compliance(state["design"], state["rules"], site=state.get("site"))
     _write_json(Path(state["job_dir"]) / "compliance_report.json", report.to_dict())
     LOGGER.info("evaluate: verdict=%s summary=%s", report.summary.get("verdict"), report.summary)
     return {"report": report}
@@ -80,11 +108,14 @@ def report_node(state: FlowState) -> Dict[str, Any]:
         state["design"], state["rules"], state["report"], job / "compliance_report.pdf",
         meta={"source_file": Path(state["input_path"]).name, "job_dir": str(job),
               "generated_at": state["report"].generated_at},
+        site=state.get("site"),
     )
     artifacts = {
         "extraction": str(job / "extraction.json"),
         "design": str(job / "design.json"),
         "rules": str(job / "rules.json"),
+        # Only written when the plot geometry reconciled; _write_manifest skips missing paths.
+        "site_geometry": str(job / "site_geometry.json"),
         "compliance_report_json": str(job / "compliance_report.json"),
         "compliance_report_pdf": str(pdf),
     }

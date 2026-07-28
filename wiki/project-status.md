@@ -76,6 +76,38 @@ Based on file mtimes, the most recent archived status/migration docs are
 pipeline) that these later docs supersede. **Do not treat `PROJECT_STATUS.md` as current** — see
 [[known-issues-history]] for why.
 
+## Verified directly against code (2026-07-29)
+
+- **The compliance report now uses the extraction pipeline's geometry — for the plot rules only**
+  (branch `feature/geometry-backed-compliance`). Until this change *none* of `process_dwg.py`'s
+  output reached the report: the flow re-read the DWG and every finding came from text annotations
+  plus certificate OCR, while `relation_graph.json` and friends were read by nothing but a download
+  button. `flow/`'s new `measure_site` node (`design/site_geometry.py`) reads `dxf_semantic.json`
+  from the extraction job dir and measures the plot boundary and building outline; `plot_engine.py`'s
+  setback and coverage rules are now measured at 0.85 confidence, and a new 8th rule
+  `R-PLOT-AREA-CORROBORATION` cross-checks drawing geometry against the certificate. **The
+  substantive finding: on the sample submission this flips the setback rule from PASSED to FAILED.**
+  The 24 SETBACK callouts are modally 3 m, but the measured clear distances to the four plot edges
+  are 3.000 / 0.000 / 0.000 / 1.930 m against a required 3.0 m side/rear — and that conclusion holds
+  under every possible road-frontage assignment, since only one edge can be exempt. Coverage went
+  from `NOT_APPLICABLE` to a measured 518.64 m² of 645.00 m² (80.4%). Test suite **231 passed / 1
+  skipped** (up from 179; `tests/test_site_geometry.py`, `tests/test_plot_engine.py` and
+  `tests/test_rag_chunker_compliance.py` are new).
+  See [[pipeline]] §0 and §4.
+- **Two upstream data-quality blockers, measured rather than assumed, that stop geometry backing
+  going any further right now.** (1) *Egress rules must stay disabled.* Running the existing
+  `compliance/engine.py` against a real job's knowledge model yields 501 evaluations with **255
+  FAILED**, essentially all spurious: DOOR entities are ~50–77 mm primitives of door *symbols* rather
+  than openings (963 of them for a couple of dozen real doors), room→door attribution is empty (1515
+  of 2339 openings matched no wall), accessibility "passes" are the vacuous `99999.0` sentinel, and
+  corridor width is N/A because rooms have no labels. (2) *Room labels cannot be joined to room
+  geometry.* `cad_model.json`'s 2,748 text labels all have `position: [0, 0]` (a real bug — the same
+  entities have correct coordinates in `dxf_semantic.json`) and `entity_registry.json` holds no text
+  at all; and even with positions, point-in-polygon of all 13 tenancy labels against all 102 room
+  polygons gives zero hits, because the polygonizer finds slivers and toilet-sized faces rather than
+  the 50–57 m² shops. Fixing opening detection and room labelling upstream is the prerequisite for
+  geometry-backing anything beyond the plot rules. Detail in [[pipeline]] §4.
+
 ## Verified directly against code (2026-07-28)
 
 - **Pipeline is DWG-first via Aspose.CAD, not DXF-first** — `process_dwf.py`'s `process_dwg()`
@@ -180,5 +212,15 @@ the older archived docs disagree with them.
 Run `backend_python/tests` again and skim `backend_python/pipeline/`, `compliance/`, and `regulations/`
 directly — the archived docs cannot tell you whether the new pipeline is itself production-solid; they
 only document that the migration *away* from the old one was completed cleanly.
+
+**Highest-value open lead (as of 2026-07-29):** the two upstream data-quality blockers above are what
+gate extending geometry backing past the plot rules. In rough dependency order: (1) restore text
+positions in `cad_model.json` / carry TEXT into `entity_registry.json` — the coordinates already exist
+in `dxf_semantic.json`, so this is plumbing, not analysis; (2) make `spatial/rooms.py` find the actual
+tenancies rather than wall-cavity slivers, which unblocks labelling rooms by containment and therefore
+room/unit counts, per-room areas checkable against the `AREA=` callouts, and corridor identification;
+(3) collapse door *symbol* primitives into physical openings so door widths mean something — only then
+is re-enabling `compliance/engine.py`'s egress rules worth doing. Do not re-enable it before (3): it
+is currently measured to produce 255 false failures on a real job.
 
 See also: [[architecture]], [[pipeline]], [[known-issues-history]].

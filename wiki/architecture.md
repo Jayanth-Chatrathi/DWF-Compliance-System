@@ -142,6 +142,14 @@ even though the source is now DWG, not DXF — see `process_dwg.py`'s module doc
 `processing_report.json`, `run_manifest.json`, `status.json`, `events.json`. There is no
 `converted.dxf` artifact anymore — DWG is read directly, no conversion step exists.
 
+The compliance flow runs in a `compliance/` subdirectory (both orchestrators write a
+`run_manifest.json`) and copies its own outputs up: `compliance_report.json`, `compliance_report.pdf`,
+and — added 2026-07-29, only when the plot geometry reconciled against the certificate —
+`site_geometry.json`, holding the measured plot boundary, building outline, per-edge setback
+clearances and coverage that back the report's measured findings. It is the audit trail for those
+findings, so it is exposed via `_RAW_ARTIFACTS` like the report itself. See [[pipeline]] §0
+(`measure_site`) and §4.
+
 **Account-wide persistence (added 2026-07-28, branch `feature/account-persistence`):** only
 `compliance_report.json` (a few KB) is durably persisted, into a Postgres `dwf_jobs.compliance_report`
 column in the team's shared Supabase project — everything else above stays a local, ephemeral scratch

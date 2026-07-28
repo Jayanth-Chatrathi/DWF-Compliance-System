@@ -10,6 +10,9 @@ const FILE_LABELS = {
   building_spatial_model: "Building Spatial Model",
   building_knowledge_model: "Building Knowledge Model",
   knowledge_graph: "Knowledge Graph",
+  // Only present when the plot geometry reconciled against the certificate - the measured
+  // boundary/outline behind the report's setback and coverage findings.
+  site_geometry: "Site Geometry (measured)",
   processing_report: "Processing Report",
   run_manifest: "Run Manifest",
 };

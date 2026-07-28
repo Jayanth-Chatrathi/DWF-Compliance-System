@@ -77,6 +77,22 @@ def _length_m(*candidates: Optional[float]) -> str:
     return "—"
 
 
+def _first_present(evidence: Dict[str, Any], *keys: str) -> Any:
+    """First key that is actually present and non-empty -- `or`-chaining drops a real zero.
+
+    A measured clear setback of 0.000 m (the building built up to the boundary) is exactly the
+    finding this table most needs to show, and it is falsy.
+    """
+    for key in keys:
+        value = evidence.get(key)
+        if value is None:
+            continue
+        if isinstance(value, (list, tuple, str, dict)) and len(value) == 0:
+            continue
+        return value
+    return ""
+
+
 def _rule() -> HRFlowable:
     return HRFlowable(width="100%", thickness=0.8, color=_LINE, spaceBefore=6, spaceAfter=8)
 
@@ -124,8 +140,8 @@ def _findings_table(report: ComplianceReport, st: Dict[str, ParagraphStyle]) -> 
     ]
     for i, e in enumerate(report.evaluations, start=1):
         ev = e.evidence or {}
-        req = ev.get("required") or ev.get("required_m") or ev.get("reason") or ""
-        obs = ev.get("observed") or ev.get("observed_m") or ev.get("observed_pct") or ""
+        req = _first_present(ev, "required", "required_m", "reason")
+        obs = _first_present(ev, "observed", "observed_m", "observed_pct")
         if isinstance(req, list):
             req = ", ".join(map(str, req))
         if isinstance(obs, list):
@@ -195,6 +211,25 @@ def _footer(canvas, doc):
     canvas.restoreState()
 
 
+def _measured_geometry_rows(site: Any) -> List[List[Any]]:
+    """Key/value rows for the plot geometry measured off the drawing, or [] when there is none."""
+    if site is None:
+        return []
+    clearances = " / ".join(f"{e.clearance_m:g} m" for e in site.edges) or "—"
+    edge_lengths = " / ".join(f"{e.length_m:g} m" for e in site.edges) or "—"
+    corroboration = (f"matched the certificate by {site.match_method.replace('-', ' ')}"
+                     if site.corroborated else "identified by layer name only — not corroborated")
+    return [
+        ["Plot boundary (measured)", f"{site.plot_area_sqm:g} m²"],
+        ["Plot edges", edge_lengths],
+        ["Clear distance to each edge", clearances],
+        ["Built-up within plot", f"{site.built_up_area_sqm:g} m² ({site.coverage_pct:g}% coverage)"],
+        ["Views measured", f"{site.view_count} — built-up area {site.built_up_spread_sqm[0]:g}–"
+                           f"{site.built_up_spread_sqm[1]:g} m² across them"],
+        ["Boundary source", f"layer '{site.plot_layer}', {corroboration}"],
+    ]
+
+
 def render_report(
     design: DesignModel,
     rules: PlanningRules,
@@ -202,6 +237,7 @@ def render_report(
     out_path: "Path | str",
     *,
     meta: Optional[Dict[str, Any]] = None,
+    site: Any = None,
 ) -> Path:
     meta = meta or {}
     out_path = Path(out_path)
@@ -266,6 +302,13 @@ def render_report(
         story.append(Spacer(1, 3))
         story.append(_units_table(design, st))
 
+    measured = _measured_geometry_rows(site)
+    if measured:
+        story.append(Spacer(1, 6))
+        story.append(Paragraph("Measured from the drawing's geometry", st["cellb"]))
+        story.append(Spacer(1, 3))
+        story.append(_kv_table(measured, st, widths=[45 * mm, 133 * mm]))
+
     story.append(Paragraph("4. Planning conditions — source guidelines", st["h2"]))
     story.append(_kv_table([
         ["Permitted use", ", ".join(rules.permitted_use) or "—"],
@@ -282,15 +325,28 @@ def render_report(
         story.extend(_conditions_list(rules, st))
 
     src = rules.source or {}
+    if site is not None:
+        method_note = (
+            "design facts were read from the same DWG's annotations and dimensions, and the plot "
+            "boundary, setback clearances and built-up coverage were <b>measured from the drawing's "
+            "own geometry</b> after reconciling the plot outline against the certificate. "
+        )
+    else:
+        method_note = (
+            "design facts were read directly from the same DWG's annotations and dimensions. The "
+            "plot geometry could not be measured for this job, so setback and coverage are "
+            "annotation-derived. "
+        )
     story.append(Spacer(1, 8))
     story.append(_rule())
     story.append(Paragraph(
         "<b>Method &amp; disclaimer.</b> Rules were extracted from the plot's municipal certificate, "
         "read from the certificate images embedded in the source DWG "
         f"(source: {_lat(src.get('backend', 'cache'))} backend, language {src.get('language', 'ar')}); "
-        "design facts were read directly from the same DWG's annotations and dimensions. "
+        + method_note +
         "Findings marked below 70% confidence are annotation-derived and must be verified against the "
-        "dimensioned/surveyed drawing. This is an automated engineering aid — <b>not an official "
+        "dimensioned/surveyed drawing; measured findings are taken from the drawing as submitted, not "
+        "from a survey. This is an automated engineering aid — <b>not an official "
         "municipal approval or determination</b>.", st["small"]))
 
     doc.build(story, onFirstPage=_footer, onLaterPages=_footer)

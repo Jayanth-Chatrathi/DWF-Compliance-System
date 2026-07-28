@@ -150,15 +150,22 @@ class JobChunker:
             evidence = finding.get("evidence") or {}
             confidence = float(finding.get("confidence") or 0.0)
 
-            measured = evidence.get("measured")
-            required = evidence.get("required")
+            # Two evidence conventions, because two engines emit this shape (see
+            # compliance/plot_engine.py's docstring): engine.py's egress rules carry bare
+            # `measured`/`required` in millimetres, while plot_engine.py's municipal rules carry
+            # `observed_m`/`required_m` in metres. Reading only the first left every measured
+            # plot finding — the setback distance, the coverage percentage — out of the chunk
+            # text, so the chat assistant could not quote a number the report had.
             reason = evidence.get("reason")
-            if measured is not None and required is not None:
-                detail = f" Measured {measured}mm, required {required}mm."
+            detail = ""
+            if evidence.get("measured") is not None and evidence.get("required") is not None:
+                detail = f" Measured {evidence['measured']}mm, required {evidence['required']}mm."
+            elif evidence.get("observed_m") is not None and evidence.get("required_m") is not None:
+                detail = f" Measured {evidence['observed_m']}m, required {evidence['required_m']}m."
+            elif evidence.get("observed_pct") is not None:
+                detail = f" Measured {evidence['observed_pct']}%."
             elif reason:
                 detail = f" Reason: {reason}."
-            else:
-                detail = ""
 
             page_clause = f" on page {page_id}" if page_id else ""
             chunks.append(Chunk(
