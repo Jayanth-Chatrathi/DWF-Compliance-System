@@ -5,6 +5,9 @@ from __future__ import annotations
 import math
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from shapely.geometry import LineString
+from shapely.ops import polygonize
+
 from progress import Heartbeat
 from spatial.bounds import Bounds
 from spatial.index import SpatialIndex
@@ -13,50 +16,112 @@ ProgressCallback = Callable[[Dict[str, Any]], None]
 
 
 def detect_rooms(wall_graph: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, List[List[float]]]]:
-    nodes = {node["id"]: node["point"] for node in wall_graph.get("nodes", [])}
-    edges = {edge["id"]: edge for edge in wall_graph.get("edges", [])}
+    """Detect room polygons via planar-face extraction over the wall graph.
+
+    Previously this required every node in an entire *connected component* of
+    walls to have degree exactly 2 (i.e. the whole component had to be one
+    single simple cycle with no branching) - which only ever matched a room
+    that was structurally isolated from every other wall. Any real floor plan
+    where an interior partition wall meets another wall at a T/X-junction
+    (degree 3+) - the norm, not the exception - had its *entire* connected
+    component (often dozens of rooms) discarded, not just the offending
+    junction.
+
+    shapely's polygonize() instead finds every minimal bounded face formed by
+    the wall segments directly, regardless of how many other walls also touch
+    those junctions - a wall shared between two rooms correctly borders both.
+    """
+    edges = wall_graph.get("edges", [])
+    if not edges:
+        return [], {}
+
+    lines: List[LineString] = []
+    for edge in edges:
+        start = edge.get("start")
+        end = edge.get("end")
+        if not start or not end or len(start) < 2 or len(end) < 2:
+            continue
+        line = LineString([(float(start[0]), float(start[1])), (float(end[0]), float(end[1]))])
+        if line.length <= 0:
+            continue
+        lines.append(line)
+
+    if not lines:
+        return [], {}
+
+    faces = [face for face in polygonize(lines) if face.area > 1e-6]
+    # polygonize()'s output order is an artifact of GEOS's internal noding, not
+    # the input order - sort by bounds so room ids don't depend on that and
+    # stay deterministic run to run (see feedback_verify_before_build / the
+    # project's determinism requirement).
+    faces.sort(key=lambda f: tuple(round(v, 6) for v in f.bounds))
+
+    edge_lookup = _edge_endpoint_lookup(edges)
+
     rooms: List[Dict[str, Any]] = []
     room_polygons: Dict[str, List[List[float]]] = {}
 
-    for component in wall_graph.get("components", []):
-        comp_edges = [edges[eid] for eid in component.get("edge_ids", []) if eid in edges]
-        if not comp_edges:
+    for face in faces:
+        boundary_walls, page_id = _boundary_walls_for_face(face, edge_lookup)
+        if not boundary_walls:
             continue
 
-        degrees: Dict[str, int] = {}
-        for edge in comp_edges:
-            degrees[edge["start_node"]] = degrees.get(edge["start_node"], 0) + 1
-            degrees[edge["end_node"]] = degrees.get(edge["end_node"], 0) + 1
-
-        if len(comp_edges) < 3 or not all(d == 2 for d in degrees.values()):
-            continue
-
-        polygon_nodes = _order_cycle_nodes(comp_edges)
-        if len(polygon_nodes) < 3:
-            continue
-
-        polygon = [nodes[nid] for nid in polygon_nodes if nid in nodes]
-        if len(polygon) < 3:
-            continue
-
-        area = _polygon_area(polygon)
-        if area <= 1e-6:
-            continue
-
-        centroid = _polygon_centroid(polygon)
+        centroid = face.centroid
         room_id = f"room_{len(rooms) + 1:03d}"
-        boundary_walls = sorted({edge["wall_id"] for edge in comp_edges})
         room = {
             "id": room_id,
             "boundary": boundary_walls,
-            "area": round(area, 6),
-            "centroid": [round(centroid[0], 6), round(centroid[1], 6)],
-            "page_id": comp_edges[0].get("page_id"),
+            "area": round(face.area, 6),
+            "centroid": [round(centroid.x, 6), round(centroid.y, 6)],
+            "page_id": page_id,
         }
         rooms.append(room)
-        room_polygons[room_id] = [[float(p[0]), float(p[1])] for p in polygon]
+        room_polygons[room_id] = [
+            [round(float(x), 6), round(float(y), 6)] for x, y in face.exterior.coords
+        ]
 
     return rooms, room_polygons
+
+
+def _edge_endpoint_lookup(
+    edges: Sequence[Dict[str, Any]],
+) -> Dict[Tuple[Tuple[float, float], Tuple[float, float]], Dict[str, Any]]:
+    """Map each wall segment's (start, end) endpoint pair - in either direction -
+    to its source edge, so a polygon ring's sides can be matched back to the
+    wall(s) that produced them without an O(faces * edges) geometric scan."""
+    lookup: Dict[Tuple[Tuple[float, float], Tuple[float, float]], Dict[str, Any]] = {}
+    for edge in edges:
+        start = edge.get("start")
+        end = edge.get("end")
+        if not start or not end:
+            continue
+        a = (round(float(start[0]), 6), round(float(start[1]), 6))
+        b = (round(float(end[0]), 6), round(float(end[1]), 6))
+        lookup[(a, b)] = edge
+        lookup[(b, a)] = edge
+    return lookup
+
+
+def _boundary_walls_for_face(
+    face: Any,
+    edge_lookup: Dict[Tuple[Tuple[float, float], Tuple[float, float]], Dict[str, Any]],
+) -> Tuple[List[str], Optional[str]]:
+    coords = list(face.exterior.coords)
+    wall_ids: List[str] = []
+    page_id: Optional[str] = None
+    for i in range(len(coords) - 1):
+        a = (round(coords[i][0], 6), round(coords[i][1], 6))
+        b = (round(coords[i + 1][0], 6), round(coords[i + 1][1], 6))
+        edge = edge_lookup.get((a, b))
+        if edge is None:
+            # A wall crossed another without a shared node at that point (messy
+            # source data) - GEOS split both there, so this ring side isn't a
+            # single original wall segment. Skip it rather than guess.
+            continue
+        wall_ids.append(edge["wall_id"])
+        if page_id is None:
+            page_id = edge.get("page_id")
+    return sorted(set(wall_ids)), page_id
 
 
 def detect_openings(
@@ -200,32 +265,6 @@ def detect_spatial_containment(
     return containment
 
 
-def _order_cycle_nodes(edges: Sequence[Dict[str, Any]]) -> List[str]:
-    adjacency: Dict[str, List[str]] = {}
-    for edge in edges:
-        adjacency.setdefault(edge["start_node"], []).append(edge["end_node"])
-        adjacency.setdefault(edge["end_node"], []).append(edge["start_node"])
-
-    start = sorted(adjacency.keys())[0]
-    cycle = [start]
-    prev = None
-    cur = start
-
-    while True:
-        next_candidates = [n for n in adjacency[cur] if n != prev]
-        if not next_candidates:
-            break
-        nxt = sorted(next_candidates)[0]
-        if nxt == start:
-            break
-        cycle.append(nxt)
-        prev, cur = cur, nxt
-        if len(cycle) > len(edges) + 2:
-            break
-
-    return cycle
-
-
 def _entity_category(entity: Dict[str, Any]) -> str:
     properties = entity.get("properties") or {}
     source = entity.get("source") or {}
@@ -278,39 +317,6 @@ def _entity_center(entity: Dict[str, Any]) -> Tuple[float, float] | None:
         )
 
     return None
-
-
-def _polygon_area(points: Sequence[Sequence[float]]) -> float:
-    if len(points) < 3:
-        return 0.0
-    area = 0.0
-    for i in range(len(points)):
-        x1, y1 = points[i]
-        x2, y2 = points[(i + 1) % len(points)]
-        area += x1 * y2 - x2 * y1
-    return abs(area) / 2.0
-
-
-def _polygon_centroid(points: Sequence[Sequence[float]]) -> Tuple[float, float]:
-    if len(points) < 3:
-        return (0.0, 0.0)
-    signed_area = 0.0
-    cx = 0.0
-    cy = 0.0
-    for i in range(len(points)):
-        x0, y0 = points[i]
-        x1, y1 = points[(i + 1) % len(points)]
-        cross = x0 * y1 - x1 * y0
-        signed_area += cross
-        cx += (x0 + x1) * cross
-        cy += (y0 + y1) * cross
-
-    signed_area *= 0.5
-    if abs(signed_area) < 1e-9:
-        return (0.0, 0.0)
-    cx /= 6.0 * signed_area
-    cy /= 6.0 * signed_area
-    return (cx, cy)
 
 
 def _point_to_segment_distance(point: Tuple[float, float], a: Tuple[float, float], b: Tuple[float, float]) -> float:

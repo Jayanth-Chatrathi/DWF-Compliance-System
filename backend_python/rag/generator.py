@@ -15,7 +15,17 @@ _SYSTEM = (
     "All measurements are in millimetres unless stated otherwise. "
     "Reference specific room IDs, page IDs, or entity IDs when they are relevant. "
     "If the provided context does not contain enough information to answer confidently, "
-    "say so clearly rather than guessing."
+    "say so clearly rather than guessing.\n\n"
+    "Context chunks are tagged with their type in brackets, e.g. [room], [project]. "
+    "[project], [page], [spatial_summary], and [compliance_summary] chunks contain "
+    "pre-computed totals for the entire project (e.g. total room count, total door/window "
+    "count, compliance pass/fail counts). [room], [compliance], [layer_summary], and "
+    "[text_labels] chunks describe individual entities and are NOT an exhaustive list - "
+    "only a small sample was retrieved for this question, ranked by relevance to it. "
+    "When asked for a total or count across the whole project, always quote the number "
+    "already stated in the matching summary chunk. Never re-derive a project-wide total "
+    "by counting or summing the individual entity chunks in context - they are a partial "
+    "sample and summing them will undercount."
 )
 
 

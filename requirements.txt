@@ -15,6 +15,7 @@ supabase>=2.10  # Postgres persistence for jobs/chat_messages (api/db.py)
 aspose-cad>=26.6
 ezdxf>=1.4.4
 rtree>=1.3
+shapely>=2.0  # planar-face extraction for room detection (spatial/rooms.py)
 
 # CloudConvert -> LangGraph compliance flow (backend_python/flow/)
 langgraph>=1.0
