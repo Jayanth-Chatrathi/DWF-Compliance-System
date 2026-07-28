@@ -410,7 +410,8 @@ def _persist_job_to_db(job_id: str, job_dir: Path, status: str) -> None:
         return
     meta = _read_json(meta_path)
     user_id = meta.get("user_id")
-    if not user_id:
+    org_id = meta.get("org_id")
+    if not user_id or not org_id:
         return
 
     report_path = job_dir / "compliance_report.json"
@@ -419,6 +420,7 @@ def _persist_job_to_db(job_id: str, job_dir: Path, status: str) -> None:
     db.upsert_job(
         job_id=job_id,
         user_id=user_id,
+        org_id=org_id,
         filename=meta.get("filename") or "unknown.dwg",
         status=status,
         created_at=meta.get("created_at") or datetime.now(timezone.utc).isoformat(),
@@ -556,18 +558,22 @@ def _run_pipeline(job_id: str) -> None:
 
 
 @router.get("/jobs")
-def list_jobs(user: dict = Depends(get_current_user)) -> Dict[str, Any]:
-    """This user's previous scans, newest first - powers the Documents page's scan
-    history list. Backed by Postgres (durable across the data/jobs/ TTL sweep)
-    when SUPABASE_SERVICE_ROLE_KEY is configured; falls back to scanning
-    job_meta.json files on disk otherwise (local dev without Supabase set up).
-    Scoped to the job's user_id; jobs uploaded before that tracking existed
-    have no meta file/row and are skipped rather than shown with ambiguous
-    ownership."""
+def list_jobs(
+    user: dict = Depends(get_current_user),
+    org_id: str = Depends(get_current_org),
+) -> Dict[str, Any]:
+    """This org's previous scans (uploaded by any member), newest first -
+    powers the Documents page's scan history list. Backed by Postgres
+    (durable across the data/jobs/ TTL sweep) when SUPABASE_SERVICE_ROLE_KEY
+    is configured; falls back to scanning job_meta.json files on disk
+    otherwise (local dev without Supabase set up, where org resolution is
+    also unavailable, so this falls back to per-user scoping there).
+    Jobs uploaded before org tracking existed have no meta file/row and are
+    skipped rather than shown with ambiguous ownership."""
     user_id = user.get("sub")
 
     if db.is_configured():
-        rows = db.list_jobs(user_id)
+        rows = db.list_jobs(org_id)
         return {
             "scans": [
                 {
@@ -618,7 +624,11 @@ def list_jobs(user: dict = Depends(get_current_user)) -> Dict[str, Any]:
 
 
 @router.post("/upload", response_model=UploadResponse)
-async def upload(file: UploadFile = File(...), user: dict = Depends(get_current_user)) -> UploadResponse:
+async def upload(
+    file: UploadFile = File(...),
+    user: dict = Depends(get_current_user),
+    org_id: str = Depends(get_current_org),
+) -> UploadResponse:
     _sweep_expired_jobs()
 
     filename = file.filename or ""
@@ -630,15 +640,19 @@ async def upload(file: UploadFile = File(...), user: dict = Depends(get_current_
     job_dir.mkdir(parents=True, exist_ok=True)
     input_path = job_dir / "input.dwg"
 
-    # Recorded so GET /jobs can list "my previous scans" scoped to the uploader -
-    # without this, any authenticated user could list/open any other user's jobs,
-    # since job_id alone carries no ownership information.
+    # Recorded so GET /jobs can list "our org's previous scans" - without
+    # this, any authenticated user could list/open any other org's jobs,
+    # since job_id alone carries no ownership information. org_id is
+    # resolved once here (at upload time) and persisted, rather than
+    # re-resolved on every later route, so a job's org doesn't silently
+    # change if the uploader's org memberships change afterward.
     _write_json(
         _job_meta_path(job_id),
         {
             "job_id": job_id,
             "user_id": user.get("sub"),
             "user_email": user.get("email"),
+            "org_id": org_id,
             "filename": filename,
             "created_at": datetime.now(timezone.utc).isoformat(),
         },
@@ -895,7 +909,12 @@ _ARTIFACT_MEDIA_TYPES = {".pdf": "application/pdf", ".json": "application/json"}
 
 
 @router.get("/results/{job_id}/raw/{artifact}", response_model=None)
-def results_raw(job_id: str, artifact: str, user: dict = Depends(get_current_user)) -> FileResponse | JSONResponse:
+def results_raw(
+    job_id: str,
+    artifact: str,
+    user: dict = Depends(get_current_user),
+    org_id: str = Depends(get_current_org),
+) -> FileResponse | JSONResponse:
     """Serve a single job artifact's full JSON content, streamed from disk.
 
     Kept separate from GET /results so the frontend only pays the cost of
@@ -916,7 +935,7 @@ def results_raw(job_id: str, artifact: str, user: dict = Depends(get_current_use
     # its durable Postgres copy (see _persist_job_to_db). Every other artifact
     # is intentionally NOT persisted anywhere and is simply gone after cleanup.
     if artifact == "compliance_report" and db.is_configured():
-        report = db.get_compliance_report(job_id, user.get("sub"))
+        report = db.get_compliance_report(job_id, org_id)
         if report is not None:
             return JSONResponse(report)
 
@@ -951,10 +970,21 @@ def rag_status(job_id: str) -> RAGStatusResponse:
 
 
 @router.post("/chat/{job_id}", response_model=ChatResponse)
-def chat(job_id: str, request: ChatRequest, user: dict = Depends(get_current_user)) -> ChatResponse:
+def chat(
+    job_id: str,
+    request: ChatRequest,
+    user: dict = Depends(get_current_user),
+    org_id: str = Depends(get_current_org),
+) -> ChatResponse:
     job_dir = _job_dir(job_id)
     if not job_dir.exists():
         raise HTTPException(status_code=404, detail="Job not found")
+
+    if db.is_configured() and db.get_job_org(job_id) not in (None, org_id):
+        # None means this job predates org persistence (or DB wasn't configured
+        # when it was uploaded) - allow rather than lock out old jobs. A real
+        # mismatch means the requester's org doesn't own this job.
+        raise HTTPException(status_code=403, detail="Not authorized for this job")
 
     rag_path = _rag_status_path(job_id)
     if not rag_path.exists():
@@ -982,10 +1012,9 @@ def chat(job_id: str, request: ChatRequest, user: dict = Depends(get_current_use
         for s in result["sources"]
     ]
 
-    user_id = user.get("sub")
-    if db.is_configured() and user_id:
-        db.append_chat_message(job_id, user_id, "user", request.message)
-        db.append_chat_message(job_id, user_id, "assistant", result["answer"])
+    if db.is_configured():
+        db.append_chat_message(job_id, "user", request.message)
+        db.append_chat_message(job_id, "assistant", result["answer"])
 
     return ChatResponse(
         job_id=job_id,
@@ -996,12 +1025,15 @@ def chat(job_id: str, request: ChatRequest, user: dict = Depends(get_current_use
 
 
 @router.get("/chat/{job_id}/history", response_model=ChatHistoryResponse)
-def chat_history(job_id: str, user: dict = Depends(get_current_user)) -> ChatHistoryResponse:
+def chat_history(
+    job_id: str,
+    user: dict = Depends(get_current_user),
+    org_id: str = Depends(get_current_org),
+) -> ChatHistoryResponse:
     """Persisted chat turns for this job, oldest first - lets the frontend
     rehydrate a conversation on reopen instead of starting empty. Empty list
     (not 404) when Postgres isn't configured or no messages exist yet."""
-    user_id = user.get("sub")
-    rows = db.get_chat_history(job_id, user_id) if db.is_configured() and user_id else []
+    rows = db.get_chat_history(job_id, org_id) if db.is_configured() else []
     return ChatHistoryResponse(
         job_id=job_id,
         messages=[ChatMessage(role=row["role"], content=row["content"]) for row in rows],
