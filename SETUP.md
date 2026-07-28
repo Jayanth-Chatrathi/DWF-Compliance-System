@@ -1,12 +1,16 @@
 # DWF Compliance System - Setup Guide
 
+> For architecture and current status, see [wiki/index.md](wiki/index.md). This page covers
+> installation/config only.
+
 ## Prerequisites
 
-- Python 3.11+
+- Python 3.10+
 - Node.js 18+
 - Git
-- CMake 3.20+ (for C++ DXF extraction, optional)
-- ezdxf 1.3+
+- A Supabase project (auth + persistence) — ask a teammate for the shared project's URL/keys, or
+  create your own for local dev
+- A Weaviate Cloud cluster + OpenAI API key (RAG chat) — optional, chat is disabled without them
 - rtree (optional, for faster spatial indexing)
 
 ## Backend Setup
@@ -14,7 +18,6 @@
 ### 1. Python Virtual Environment
 
 ```bash
-cd backend_python
 python -m venv .venv
 # On Windows:
 .venv\Scripts\activate
@@ -24,29 +27,53 @@ source .venv/bin/activate
 
 ### 2. Install Backend Dependencies
 
+Dependencies live in a single root `requirements.txt` (covers `api/`, `backend_python/`, and the
+`backend_python/flow/` pipeline). `run_backend.py` installs/updates them automatically on every
+start, or install manually:
+
 ```bash
 pip install -r requirements.txt
 ```
 
 ### 3. Environment Configuration
 
-Create a `.env` file in the project root:
+Copy `.env.example` to `.env` in the project root and fill in real values:
 
 ```env
-CLOUDCONVERT_API_KEY=your_api_key_here
-CLOUDCONVERT_ENDPOINT=https://api.cloudconvert.com/v2
+# Aspose.CAD (DWG parsing) — optional; works in evaluation mode without a license
+ASPOSE_CAD_LICENSE_PATH=
+
+# Supabase — required for auth (api/auth.py verifies JWTs against SUPABASE_URL) and for
+# account-wide persistence (api/db.py, service_role key, NOT anon)
+SUPABASE_URL=
+SUPABASE_SERVICE_ROLE_KEY=
+DWF_JOB_TTL_HOURS=24
+
+# RAG — OpenAI for embeddings/generation, Weaviate Cloud for the vector store
+OPENAI_API_KEY=
+WEAVIATE_URL=
+WEAVIATE_API_KEY=
+
+# Pipeline overrides
+DWF_DOMAIN_PROFILE=building
 DWF_SPATIAL_INDEX_BACKEND=auto
 DWF_NORMALIZE_WORKERS=1
+
+# Only needed for the separate backend_python/flow/ CloudConvert+Gemini pipeline
+CLOUDCONVERT_API_KEY=
+GOOGLE_API_KEY=
 ```
 
-- `CLOUDCONVERT_API_KEY`: Required for DWF to DXF conversion. Get from https://cloudconvert.com/api
-- `DWF_SPATIAL_INDEX_BACKEND`: auto/grid/rtree (grid is safer, rtree is faster if available)
-- `DWF_NORMALIZE_WORKERS`: 1 (default, safe); set higher for parallel page normalization
+Missing `SUPABASE_SERVICE_ROLE_KEY` doesn't error — `api/db.py` silently falls back to
+filesystem-only behavior (no persistence, no chat history across sessions). Missing
+`OPENAI_API_KEY`/`WEAVIATE_URL`/`WEAVIATE_API_KEY` disables RAG chat but the rest of the pipeline
+still works.
 
 ### 4. Run Backend Tests
 
 ```bash
 cd backend_python
+export PYTHONPATH=.
 python -m pytest tests/ -v
 ```
 
@@ -61,11 +88,14 @@ npm install
 
 ### 2. Environment Configuration
 
-Create a `.env.local` file in the frontend directory:
+Copy `frontend/.env.example` to `frontend/.env`:
 
 ```env
-NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
+VITE_SUPABASE_URL=
+VITE_SUPABASE_ANON_KEY=
 ```
+
+Must point at the same Supabase project as the backend's `SUPABASE_URL` so JWTs verify correctly.
 
 ### 3. Development Server
 
@@ -80,11 +110,24 @@ Access the UI at http://localhost:3000
 ### Start the Backend API
 
 ```bash
-cd backend_python
+python run_backend.py
+```
+
+This installs/updates dependencies from `requirements.txt`, starts a small static FAQ page server
+(`scripts/faq_server.py`, http://localhost:8001), and starts uvicorn. Any extra args pass through
+to uvicorn (e.g. `python run_backend.py --port 8080`). To skip the dependency install step:
+
+```bash
+python run_backend.py --no-install
+```
+
+Or run uvicorn directly:
+
+```bash
 python -m uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-The API will be available at http://localhost:8000. Interactive docs at http://localhost:8000/docs
+The API is available at http://localhost:8000. Interactive docs at http://localhost:8000/docs
 
 ## Deterministic Testing
 
@@ -95,13 +138,13 @@ To create a baseline run with full reproducibility tracking:
 ```bash
 cd backend_python
 python -m pipeline.determinism record \
-  --input ../data/sample.dwf \
+  --input ../data/sample.dwg \
   --output-manifest ../data/canonical_run.json \
   --backend grid
 ```
 
 This writes a manifest containing:
-- DXF hash
+- Input hash
 - All configuration parameters
 - Per-page entity counts and candidate pair counts
 - Relation engine benchmarks
@@ -118,7 +161,7 @@ python -m pipeline.compare \
 ```
 
 This produces a detailed diff report showing:
-- Conversion differences (if any)
+- Parsing differences (if any)
 - Normalization output divergence (if any)
 - Relation graph differences
 - Runtime variance
@@ -131,6 +174,9 @@ cd backend_python
 python -m pytest tests/ -v --tb=short
 ```
 
+164 passed, 0 failed as of 2026-07-28 — see [wiki/project-status.md](wiki/project-status.md) for the
+most recent verified count.
+
 ### Lint and Type Check
 
 ```bash
@@ -139,20 +185,23 @@ flake8 . --max-line-length=120
 mypy . --ignore-missing-imports
 ```
 
-## Docker (Optional)
-
-```bash
-docker build -t dwf-compliance-system .
-docker run -p 8000:8000 -p 3000:3000 -e CLOUDCONVERT_API_KEY=your_key dwf-compliance-system
-```
-
 ## Troubleshooting
 
-### CloudConvert Authentication Fails
+### Chat / persistence silently not working
 
-- Verify `CLOUDCONVERT_API_KEY` is set and valid
-- Ensure the key is from the same environment (sandbox/live) as the endpoint
-- Check CloudConvert dashboard to confirm key is active
+- `POST /chat/{job_id}` returns 503 → RAG isn't configured or hasn't finished ingesting; check
+  `GET /rag/status/{job_id}`, then confirm `OPENAI_API_KEY`/`WEAVIATE_URL`/`WEAVIATE_API_KEY` are set
+- `GET /jobs` or `/chat/{job_id}/history` returns empty even after real usage → most likely
+  `SUPABASE_SERVICE_ROLE_KEY` isn't set in your `.env` (this is per-teammate, not a one-time setup —
+  each person running the backend needs their own copy from the Supabase dashboard). No error is
+  raised; `api/db.py` just no-ops.
+
+### Supabase Authentication Fails
+
+- Verify `SUPABASE_URL` (backend) and `VITE_SUPABASE_URL`/`VITE_SUPABASE_ANON_KEY` (frontend) point
+  at the same project
+- Confirm the key in `SUPABASE_SERVICE_ROLE_KEY` is the `service_role` key, not `anon` — using `anon`
+  there will fail persistence writes silently or hit RLS
 
 ### Spatial Index Performance
 
@@ -167,6 +216,8 @@ docker run -p 8000:8000 -p 3000:3000 -e CLOUDCONVERT_API_KEY=your_key dwf-compli
 
 ## Next Steps
 
-See [INTEGRATION_GUIDE.md](INTEGRATION_GUIDE.md) for API usage examples and LangGraph workflow integration.
+See [INTEGRATION_GUIDE.md](INTEGRATION_GUIDE.md) for API usage examples.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development guidelines and deterministic testing practices.
+
+See [wiki/index.md](wiki/index.md) for the maintained architecture/status knowledge base.

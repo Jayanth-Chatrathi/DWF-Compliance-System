@@ -1,16 +1,23 @@
 # Contributing to DWF Compliance System
 
+> For architecture and current status, see [wiki/index.md](wiki/index.md) — keep it in sync when you
+> land a change that affects pipeline stages, endpoints, or known issues (see that page's own
+> ingest/query/lint workflow at the top of `CLAUDE.md`).
+
 ## Development Workflow
 
 1. Create a feature branch: `git checkout -b feature/your-feature`
-2. Make changes to the relevant subsystem (backend, frontend, C++ extractor)
+2. Make changes to the relevant subsystem (`api/`, `backend_python/`, `frontend/`) — note
+   `backend_python/fallback/w2d/` (old binary-parser era) and `dwf_extractor_cpp/` are confirmed dead,
+   not part of the live path; don't extend them
 3. Run tests and linters
-4. If relation engine changes were made, run determinism validation
+4. If spatial/relation engine changes were made, run determinism validation
 5. Submit pull request with clear description of changes
 
-## Deterministic Testing for Relation Engine Changes
+## Deterministic Testing for Spatial/Relation Engine Changes
 
-Any changes to the relation detection algorithm or entity normalization must maintain **determinism**: running the pipeline twice on the same DWF should produce identical results.
+Any changes to room/opening detection, relation detection, or entity normalization must maintain
+**determinism**: running the pipeline twice on the same DWG should produce identical results.
 
 ### Before Submitting a PR:
 
@@ -21,7 +28,7 @@ cd backend_python
 export DWF_SPATIAL_INDEX_BACKEND=grid  # Use same backend as CI
 export DWF_NORMALIZE_WORKERS=1
 python -m pipeline.determinism record \
-  --input ../data/test_sample.dwf \
+  --input ../data/test_sample.dwg \
   --output-manifest /tmp/manifest_before_change.json
 ```
 
@@ -36,7 +43,7 @@ rm -rf ../data/test_*
 
 # Run again
 python -m pipeline.determinism record \
-  --input ../data/test_sample.dwf \
+  --input ../data/test_sample.dwg \
   --output-manifest /tmp/manifest_after_change.json
 ```
 
@@ -108,6 +115,10 @@ def apply_relationships(page_geometry: PageGeometry) -> NormalizedPageGeometry:
 - All new functions should have corresponding unit tests
 - Aim for >80% code coverage in `backend_python/tests/`
 - Use pytest fixtures for common test data
+- Cover the topology your fix actually needs to handle, not just the simplest case — GitHub issue #5
+  (room detection undercounting rooms ~7x) went unnoticed because the only room-detection fixture was
+  a single isolated rectangle, the one shape where the buggy algorithm happened to be correct; there
+  was no coverage for two rooms sharing a wall
 
 ### Integration Tests
 
@@ -174,8 +185,8 @@ Before cutting a release:
 - [ ] No linting errors
 - [ ] Determinism validation passed on canonical test set
 - [ ] README updated with new features
-- [ ] CHANGELOG.md entries added
-- [ ] Version bump in `backend_python/setup.py` and frontend `package.json`
+- [ ] `wiki/*.md` updated for any architecture/endpoint/known-issue change (see `CLAUDE.md`)
+- [ ] Version bump in frontend `package.json`
 - [ ] Build succeeds for both Python and Node.js environments
 
 ## Questions or Issues?
