@@ -1819,6 +1819,8 @@ body {
 .doc-item { padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface); display: grid; gap: 3px; transition: all 200ms var(--spring); backdrop-filter: blur(8px); }
 .doc-item:hover { border-color: var(--border-hover); transform: translateY(-1px); box-shadow: var(--shadow); }
 .doc-name { font-weight: 600; font-size: 0.82rem; color: var(--text); }
+.doc-name-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.doc-jobid { font-size: 0.68rem; color: var(--muted); font-family: var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .doc-path { font-size: 0.73rem; color: var(--muted); word-break: break-all; font-family: var(--font-mono); }
 
 .scan-item { width: 100%; text-align: left; font-family: var(--font); cursor: not-allowed; opacity: 0.6; }
@@ -1879,6 +1881,8 @@ body {
 /* JSON viewer */
 .json-wrap { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); backdrop-filter: blur(8px); max-height: 520px; overflow: auto; padding: 12px; scrollbar-width: thin; scrollbar-color: var(--border) transparent; font-family: var(--font-mono); font-size: 0.76rem; }
 :root[data-theme="dark"] .json-wrap { background: rgba(0,0,0,0.3); }
+
+.pdf-frame { width: 100%; height: 75vh; min-height: 480px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
 
 /* Footer */
 .footer { display: flex; justify-content: space-between; align-items: center; padding: 10px clamp(16px,2.5vw,28px); border-top: 1px solid var(--border); color: var(--muted); font-size: 0.7rem; font-family: var(--font-mono); flex-shrink: 0; }

@@ -122,17 +122,20 @@ function ScanList({ onSelect }) {
                 </button>
               </div>
             ) : (
-              <span className="doc-name scan-title-row">
-                {scan.title || scan.filename}
-                <button
-                  type="button"
-                  className="scan-title-edit-btn"
-                  onClick={(e) => startEdit(e, scan)}
-                  aria-label="Rename run"
-                  title="Rename"
-                >
-                  <PencilIcon />
-                </button>
+              <span className="doc-name-row">
+                <span className="doc-name scan-title-row">
+                  {scan.title || scan.filename}
+                  <button
+                    type="button"
+                    className="scan-title-edit-btn"
+                    onClick={(e) => startEdit(e, scan)}
+                    aria-label="Rename run"
+                    title="Rename"
+                  >
+                    <PencilIcon />
+                  </button>
+                </span>
+                <span className="doc-jobid">{scan.job_id}</span>
               </span>
             )}
             <span className="doc-path">{formatTimestamp(scan.created_at)}</span>
