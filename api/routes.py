@@ -410,7 +410,8 @@ def _persist_job_to_db(job_id: str, job_dir: Path, status: str) -> None:
         return
     meta = _read_json(meta_path)
     user_id = meta.get("user_id")
-    if not user_id:
+    org_id = meta.get("org_id")
+    if not user_id or not org_id:
         return
 
     report_path = job_dir / "compliance_report.json"
@@ -419,6 +420,7 @@ def _persist_job_to_db(job_id: str, job_dir: Path, status: str) -> None:
     db.upsert_job(
         job_id=job_id,
         user_id=user_id,
+        org_id=org_id,
         filename=meta.get("filename") or "unknown.dwg",
         status=status,
         created_at=meta.get("created_at") or datetime.now(timezone.utc).isoformat(),
@@ -618,7 +620,11 @@ def list_jobs(user: dict = Depends(get_current_user)) -> Dict[str, Any]:
 
 
 @router.post("/upload", response_model=UploadResponse)
-async def upload(file: UploadFile = File(...), user: dict = Depends(get_current_user)) -> UploadResponse:
+async def upload(
+    file: UploadFile = File(...),
+    user: dict = Depends(get_current_user),
+    org_id: str = Depends(get_current_org),
+) -> UploadResponse:
     _sweep_expired_jobs()
 
     filename = file.filename or ""
@@ -639,6 +645,7 @@ async def upload(file: UploadFile = File(...), user: dict = Depends(get_current_
             "job_id": job_id,
             "user_id": user.get("sub"),
             "user_email": user.get("email"),
+            "org_id": org_id,
             "filename": filename,
             "created_at": datetime.now(timezone.utc).isoformat(),
         },

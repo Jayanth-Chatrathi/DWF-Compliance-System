@@ -28,6 +28,7 @@ def is_configured() -> bool:
 def upsert_job(
     job_id: str,
     user_id: str,
+    org_id: str,
     filename: str,
     status: str,
     created_at: str,
@@ -40,6 +41,7 @@ def upsert_job(
         {
             "job_id": job_id,
             "user_id": user_id,
+            "org_id": org_id,
             "filename": filename,
             "status": status,
             "created_at": created_at,
