@@ -13,7 +13,7 @@ from json import JSONDecoder
 from pathlib import Path
 from typing import Any, Dict
 
-from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -44,6 +44,8 @@ from .models import (
     RAGStatusResponse,
     ResultsResponse,
     StatusResponse,
+    UpdateJobTitleRequest,
+    UpdateJobTitleResponse,
     UploadResponse,
 )
 
@@ -71,6 +73,15 @@ def _job_dir(job_id: str) -> Path:
 
 def _job_meta_path(job_id: str) -> Path:
     return _job_dir(job_id) / "job_meta.json"
+
+
+def _default_title(filename: str) -> str:
+    """Auto-filled run title: the uploaded filename minus its .dwg extension.
+    Matches the backfill used for pre-existing rows in
+    db/migrations/0004_add_job_title.sql, so old and new jobs are consistent."""
+    if filename.lower().endswith(".dwg"):
+        return filename[: -len(".dwg")]
+    return filename
 
 
 def _rag_status_path(job_id: str) -> Path:
@@ -416,12 +427,14 @@ def _persist_job_to_db(job_id: str, job_dir: Path, status: str) -> None:
 
     report_path = job_dir / "compliance_report.json"
     compliance_report = _read_json(report_path) if report_path.exists() else None
+    filename = meta.get("filename") or "unknown.dwg"
 
     db.upsert_job(
         job_id=job_id,
         user_id=user_id,
         org_id=org_id,
-        filename=meta.get("filename") or "unknown.dwg",
+        filename=filename,
+        title=meta.get("title") or _default_title(filename),
         status=status,
         created_at=meta.get("created_at") or datetime.now(timezone.utc).isoformat(),
         compliance_report=compliance_report,
@@ -579,6 +592,7 @@ def list_jobs(
                 {
                     "job_id": row["job_id"],
                     "filename": row.get("filename") or "unknown.dwg",
+                    "title": row.get("title") or _default_title(row.get("filename") or "unknown.dwg"),
                     "created_at": row.get("created_at"),
                     "status": row.get("status", "unknown"),
                     "progress": 100 if row.get("status") in ("completed", "failed") else 0,
@@ -608,10 +622,12 @@ def list_jobs(
             status_file = _status_path(job_id)
             current = _ensure_terminal_status(job_id, _read_json(status_file)) if status_file.exists() else {}
 
+            filename = meta.get("filename") or "unknown.dwg"
             scans.append(
                 {
                     "job_id": job_id,
-                    "filename": meta.get("filename") or "unknown.dwg",
+                    "filename": filename,
+                    "title": meta.get("title") or _default_title(filename),
                     "created_at": meta.get("created_at"),
                     "status": current.get("status", "unknown"),
                     "progress": current.get("progress", 0),
@@ -623,9 +639,42 @@ def list_jobs(
     return {"scans": scans}
 
 
+@router.patch("/jobs/{job_id}/title", response_model=UpdateJobTitleResponse)
+def update_job_title(
+    job_id: str,
+    request: UpdateJobTitleRequest,
+    user: dict = Depends(get_current_user),
+    org_id: str = Depends(get_current_org),
+) -> UpdateJobTitleResponse:
+    """Renames a run. Updates job_meta.json (so it survives even without
+    Postgres, and so later _persist_job_to_db upserts don't clobber the
+    rename with the stale auto-filled title) and, if configured, dwf_jobs
+    directly (so the Documents/Chat lists reflect it immediately rather than
+    waiting for the next status-driven upsert)."""
+    title = request.title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="Title cannot be empty")
+
+    meta_path = _job_meta_path(job_id)
+    if not meta_path.exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+    meta = _read_json(meta_path)
+    if meta.get("org_id") not in (None, org_id):
+        raise HTTPException(status_code=403, detail="Not authorized for this job")
+
+    meta["title"] = title
+    _write_json(meta_path, meta)
+
+    if db.is_configured():
+        db.update_job_title(job_id, org_id, title)
+
+    return UpdateJobTitleResponse(job_id=job_id, title=title)
+
+
 @router.post("/upload", response_model=UploadResponse)
 async def upload(
     file: UploadFile = File(...),
+    title: str | None = Form(None),
     user: dict = Depends(get_current_user),
     org_id: str = Depends(get_current_org),
 ) -> UploadResponse:
@@ -634,6 +683,8 @@ async def upload(
     filename = file.filename or ""
     if not filename.lower().endswith(".dwg"):
         raise HTTPException(status_code=400, detail="Only .dwg files are supported")
+
+    resolved_title = (title or "").strip() or _default_title(filename)
 
     job_id = uuid.uuid4().hex[:8]
     job_dir = _job_dir(job_id)
@@ -654,6 +705,7 @@ async def upload(
             "user_email": user.get("email"),
             "org_id": org_id,
             "filename": filename,
+            "title": resolved_title,
             "created_at": datetime.now(timezone.utc).isoformat(),
         },
     )

@@ -15,8 +15,19 @@ function formatTimestamp(iso) {
   return d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 }
 
+function PencilIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+    </svg>
+  );
+}
+
 function ScanList({ onSelect }) {
   const [state, setState] = useState({ loading: true, error: null, scans: [] });
+  const [editingId, setEditingId] = useState(null);
+  const [editValue, setEditValue] = useState("");
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -33,10 +44,42 @@ function ScanList({ onSelect }) {
     return () => { cancelled = true; };
   }, []);
 
+  function startEdit(e, scan) {
+    e.stopPropagation();
+    setEditingId(scan.job_id);
+    setEditValue(scan.title || scan.filename);
+  }
+
+  function cancelEdit(e) {
+    e?.stopPropagation();
+    setEditingId(null);
+    setEditValue("");
+  }
+
+  async function saveEdit(e, jobId) {
+    e.stopPropagation();
+    const title = editValue.trim();
+    if (!title || saving) return;
+    setSaving(true);
+    try {
+      await api.patch(`/jobs/${jobId}/title`, { title });
+      setState((prev) => ({
+        ...prev,
+        scans: prev.scans.map((s) => (s.job_id === jobId ? { ...s, title } : s)),
+      }));
+      setEditingId(null);
+      setEditValue("");
+    } catch (err) {
+      setState((prev) => ({ ...prev, error: err?.response?.data?.detail || "Failed to rename." }));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   if (state.loading) {
     return <p className="muted" style={{ fontSize: "0.82rem" }}>Loading previous scans...</p>;
   }
-  if (state.error) {
+  if (state.error && !state.scans.length) {
     return <p className="muted" style={{ fontSize: "0.82rem" }}>{state.error}</p>;
   }
   if (!state.scans.length) {
@@ -47,21 +90,57 @@ function ScanList({ onSelect }) {
     <div className="doc-list">
       {state.scans.map((scan) => {
         const clickable = scan.status === "completed" && scan.has_compliance_report;
+        const isEditing = editingId === scan.job_id;
         return (
-          <button
-            type="button"
+          <div
             key={scan.job_id}
             className={`doc-item scan-item${clickable ? " scan-item-clickable" : ""}`}
-            onClick={() => clickable && onSelect(scan.job_id)}
-            disabled={!clickable}
+            onClick={() => !isEditing && clickable && onSelect(scan.job_id)}
+            role="button"
+            tabIndex={clickable ? 0 : -1}
+            onKeyDown={(e) => e.key === "Enter" && !isEditing && clickable && onSelect(scan.job_id)}
           >
-            <span className="doc-name">{scan.filename}</span>
+            {isEditing ? (
+              <div className="scan-title-edit" onClick={(e) => e.stopPropagation()}>
+                <input
+                  type="text"
+                  className="modal-input"
+                  value={editValue}
+                  onChange={(e) => setEditValue(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") saveEdit(e, scan.job_id);
+                    if (e.key === "Escape") cancelEdit(e);
+                  }}
+                  autoFocus
+                  disabled={saving}
+                />
+                <button type="button" className="tab" onClick={(e) => saveEdit(e, scan.job_id)} disabled={saving}>
+                  Save
+                </button>
+                <button type="button" className="tab" onClick={cancelEdit} disabled={saving}>
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <span className="doc-name scan-title-row">
+                {scan.title || scan.filename}
+                <button
+                  type="button"
+                  className="scan-title-edit-btn"
+                  onClick={(e) => startEdit(e, scan)}
+                  aria-label="Rename run"
+                  title="Rename"
+                >
+                  <PencilIcon />
+                </button>
+              </span>
+            )}
             <span className="doc-path">{formatTimestamp(scan.created_at)}</span>
             <span className={`progress-pill pill-${scan.status}`} style={{ justifySelf: "start" }}>
               {STATUS_LABELS[scan.status] || scan.status}
               {scan.status === "processing" ? ` · ${scan.progress}%` : ""}
             </span>
-          </button>
+          </div>
         );
       })}
     </div>

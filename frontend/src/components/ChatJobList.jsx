@@ -51,7 +51,7 @@ function ChatJobList({ activeJobId, onSelect, refreshKey }) {
                 onClick={() => clickable && onSelect(scan.job_id)}
                 disabled={!clickable}
               >
-                <span className="chat-sidebar-item-name">{scan.filename}</span>
+                <span className="chat-sidebar-item-name">{scan.title || scan.filename}</span>
                 <span className="chat-sidebar-item-date">{formatTimestamp(scan.created_at)}</span>
               </button>
             );

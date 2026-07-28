@@ -1,4 +1,9 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+
+function defaultTitleFromFilename(filename) {
+  if (!filename) return "";
+  return filename.toLowerCase().endsWith(".dwg") ? filename.slice(0, -4) : filename;
+}
 
 function UploadCloudIcon() {
   return (
@@ -30,8 +35,24 @@ function SpinnerIcon() {
 function FileUpload({ selectedFile, onFileSelected, onUpload, disabled, emailOnComplete, onEmailOnCompleteChange }) {
   const inputRef = useRef(null);
   const [isDragActive, setIsDragActive] = useState(false);
+  const [titleModalOpen, setTitleModalOpen] = useState(false);
+  const [titleValue, setTitleValue] = useState("");
+
+  useEffect(() => {
+    if (selectedFile) setTitleValue(defaultTitleFromFilename(selectedFile.name));
+  }, [selectedFile]);
 
   const chooseFile = () => { if (!disabled) inputRef.current?.click(); };
+
+  const openTitleModal = () => {
+    if (!selectedFile || disabled) return;
+    setTitleModalOpen(true);
+  };
+
+  const confirmUpload = () => {
+    setTitleModalOpen(false);
+    onUpload((titleValue || "").trim() || defaultTitleFromFilename(selectedFile?.name));
+  };
 
   const onDrop = (e) => {
     e.preventDefault();
@@ -98,7 +119,7 @@ function FileUpload({ selectedFile, onFileSelected, onUpload, disabled, emailOnC
           onChange={(e) => onEmailOnCompleteChange(e.target.checked)}
           disabled={disabled}
         />
-        Email me the compliance report when it's ready
+        <span>Email me the compliance report when it's ready</span>
       </label>
 
       <div className="upload-footer">
@@ -108,13 +129,39 @@ function FileUpload({ selectedFile, onFileSelected, onUpload, disabled, emailOnC
         <button
           type="button"
           className="button"
-          onClick={onUpload}
+          onClick={openTitleModal}
           disabled={!selectedFile || disabled}
           style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
         >
           {disabled ? <><SpinnerIcon />Processing…</> : "Launch Pipeline"}
         </button>
       </div>
+
+      {titleModalOpen && (
+        <div className="modal-backdrop" onClick={() => setTitleModalOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h3 className="modal-title">Name this run</h3>
+            <p className="muted" style={{ fontSize: "0.78rem", margin: "0 0 12px" }}>
+              You can rename it later from the Documents tab.
+            </p>
+            <input
+              type="text"
+              className="modal-input"
+              value={titleValue}
+              onChange={(e) => setTitleValue(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && confirmUpload()}
+              autoFocus
+              placeholder="Run title"
+            />
+            <div className="modal-actions">
+              <button type="button" className="tab" onClick={() => setTitleModalOpen(false)}>Cancel</button>
+              <button type="button" className="button" onClick={confirmUpload} disabled={!titleValue.trim()}>
+                Launch Pipeline
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

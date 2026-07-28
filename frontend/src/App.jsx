@@ -329,9 +329,10 @@ function App() {
     return () => window.clearInterval(tick);
   }, [firstName]);
 
-  async function uploadFile(file) {
+  async function uploadFile(file, title) {
     const form = new FormData();
     form.append("file", file);
+    if (title) form.append("title", title);
     const response = await api.post(`/upload`, form, {
       headers: { "Content-Type": "multipart/form-data" },
     });
@@ -362,7 +363,7 @@ function App() {
     return response.data;
   }
 
-  const handleUpload = async () => {
+  const handleUpload = async (title) => {
     if (!selectedFile) return;
     if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
     pollInFlightRef.current = false;
@@ -372,7 +373,7 @@ function App() {
     progressSamplesRef.current = [];
 
     try {
-      const uploaded = await uploadFile(selectedFile);
+      const uploaded = await uploadFile(selectedFile, title);
       setJobId(uploaded.job_id);
       setStatusData({ status: "uploaded", progress: 0, stage: "Uploading", errors: [] });
       await startProcessing(uploaded.job_id);

@@ -30,6 +30,7 @@ def upsert_job(
     user_id: str,
     org_id: str,
     filename: str,
+    title: str,
     status: str,
     created_at: str,
     compliance_report: dict[str, Any] | None,
@@ -43,6 +44,7 @@ def upsert_job(
             "user_id": user_id,
             "org_id": org_id,
             "filename": filename,
+            "title": title,
             "status": status,
             "created_at": created_at,
             "compliance_report": compliance_report,
@@ -58,12 +60,30 @@ def list_jobs(org_id: str) -> list[dict[str, Any]]:
         return []
     resp = (
         client.table("dwf_jobs")
-        .select("job_id,filename,status,created_at,compliance_report")
+        .select("job_id,filename,title,status,created_at,compliance_report")
         .eq("org_id", org_id)
         .order("created_at", desc=True)
         .execute()
     )
     return resp.data or []
+
+
+def update_job_title(job_id: str, org_id: str, title: str) -> bool:
+    """Renames a job. Scoped to org_id so a request can't rename a job it
+    doesn't own. Returns False (no-op) if the job doesn't exist in this org
+    or Postgres isn't configured - callers fall back to the local
+    job_meta.json title in that case."""
+    client = _get_client()
+    if client is None:
+        return False
+    resp = (
+        client.table("dwf_jobs")
+        .update({"title": title})
+        .eq("job_id", job_id)
+        .eq("org_id", org_id)
+        .execute()
+    )
+    return bool(resp.data)
 
 
 def get_compliance_report(job_id: str, org_id: str) -> dict[str, Any] | None:

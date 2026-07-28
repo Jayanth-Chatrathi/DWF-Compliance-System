@@ -24,6 +24,15 @@ class ProcessResponse(BaseModel):
     status: JobState = "processing"
 
 
+class UpdateJobTitleRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+
+
+class UpdateJobTitleResponse(BaseModel):
+    job_id: str
+    title: str
+
+
 class StatusResponse(BaseModel):
     job_id: str
     status: JobState
