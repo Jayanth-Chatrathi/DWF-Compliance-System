@@ -56,6 +56,11 @@ def build_wall_graph(
                 "start": [start[0], start[1]],
                 "end": [end[0], end[1]],
                 "length": round(_distance(start, end), 6),
+                # Per-wall classification confidence (0.75 layer-name match,
+                # 0.35 geometry_fallback guess) - carried through so room-level
+                # confidence can reflect its weakest constituent wall instead
+                # of a flat constant. See spatial/rooms.py detect_rooms().
+                "confidence": segment.get("confidence", 0.75),
             }
         )
         node_heartbeat.tick()
@@ -99,7 +104,7 @@ def _extract_wall_segments_by_geometry_fallback(entities: Sequence[Dict[str, Any
     candidates = []
     for entity in entities:
         primitive_type = str(entity.get("primitive_type") or entity.get("type") or "").upper()
-        if primitive_type not in {"LINE", "POLYLINE", "LWPOLYLINE"}:
+        if primitive_type not in {"LINE", "POLYLINE", "LWPOLYLINE", "ARC"}:
             continue
         if _entity_category(entity) != "other":
             continue
@@ -110,6 +115,36 @@ def _extract_wall_segments_by_geometry_fallback(entities: Sequence[Dict[str, Any
         confidence=0.35,
         classification_method="geometry_fallback",
     )
+
+
+def _tessellate_arc(
+    center: Sequence[float],
+    radius: float,
+    start_angle_deg: float,
+    end_angle_deg: float,
+    segments_per_circle: int = 64,
+) -> List[List[float]]:
+    """Approximate a standalone ARC entity as a polyline of points so it can
+    feed the same straight-segment wall graph as LINE/POLYLINE walls.
+
+    Curved walls (rounded corners, bowed partitions) were previously invisible
+    to wall-graph construction entirely - ARC was never in the accepted
+    primitive-type set, so any wall drawn with an arc silently left a gap in
+    its room's boundary, breaking closure for that whole room regardless of
+    how good detect_rooms()'s topology handling is otherwise.
+    """
+    if radius <= 1e-9:
+        return []
+    sweep_deg = (end_angle_deg - start_angle_deg) % 360.0
+    if sweep_deg == 0.0:
+        sweep_deg = 360.0
+    steps = max(4, min(128, round(segments_per_circle * sweep_deg / 360.0)))
+    cx, cy = float(center[0]), float(center[1])
+    points: List[List[float]] = []
+    for i in range(steps + 1):
+        angle = math.radians(start_angle_deg + sweep_deg * (i / steps))
+        points.append([cx + radius * math.cos(angle), cy + radius * math.sin(angle)])
+    return points
 
 
 def _segments_from_entities(
@@ -129,6 +164,13 @@ def _segments_from_entities(
             vertices = geometry.get("vertices") or geometry.get("points") or []
             if isinstance(vertices, list) and len(vertices) >= 2:
                 points = [[float(v[0]), float(v[1])] for v in vertices if isinstance(v, (list, tuple)) and len(v) >= 2]
+        elif primitive_type == "ARC":
+            center = geometry.get("center")
+            radius = geometry.get("radius")
+            start_angle = geometry.get("start_angle")
+            end_angle = geometry.get("end_angle")
+            if center and radius is not None and start_angle is not None and end_angle is not None:
+                points = _tessellate_arc(center, float(radius), float(start_angle), float(end_angle))
 
         if len(points) < 2:
             continue
@@ -163,7 +205,7 @@ def _is_wall(entity: Dict[str, Any]) -> bool:
 
     if "wall" in layer:
         primitive = str(entity.get("primitive_type") or entity.get("type") or "").upper()
-        return primitive in {"LINE", "POLYLINE", "LWPOLYLINE"}
+        return primitive in {"LINE", "POLYLINE", "LWPOLYLINE", "ARC"}
 
     return False
 

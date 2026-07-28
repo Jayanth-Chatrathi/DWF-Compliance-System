@@ -62,9 +62,15 @@ def detect_rooms(wall_graph: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict
     room_polygons: Dict[str, List[List[float]]] = {}
 
     for face in faces:
-        boundary_walls, page_id = _boundary_walls_for_face(face, edge_lookup)
+        boundary_walls, page_id, wall_confidences = _boundary_walls_for_face(face, edge_lookup)
         if not boundary_walls:
             continue
+
+        # Room confidence reflects its weakest bordering wall, not a flat
+        # constant: a room fully bounded by clean layer-name-matched walls is
+        # far more trustworthy than one where even one bordering wall was only
+        # a low-confidence geometry_fallback guess.
+        confidence = round(min(wall_confidences), 4) if wall_confidences else 0.5
 
         centroid = face.centroid
         room_id = f"room_{len(rooms) + 1:03d}"
@@ -74,6 +80,7 @@ def detect_rooms(wall_graph: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict
             "area": round(face.area, 6),
             "centroid": [round(centroid.x, 6), round(centroid.y, 6)],
             "page_id": page_id,
+            "confidence": confidence,
         }
         rooms.append(room)
         room_polygons[room_id] = [
@@ -105,9 +112,10 @@ def _edge_endpoint_lookup(
 def _boundary_walls_for_face(
     face: Any,
     edge_lookup: Dict[Tuple[Tuple[float, float], Tuple[float, float]], Dict[str, Any]],
-) -> Tuple[List[str], Optional[str]]:
+) -> Tuple[List[str], Optional[str], List[float]]:
     coords = list(face.exterior.coords)
     wall_ids: List[str] = []
+    confidences: List[float] = []
     page_id: Optional[str] = None
     for i in range(len(coords) - 1):
         a = (round(coords[i][0], 6), round(coords[i][1], 6))
@@ -119,17 +127,50 @@ def _boundary_walls_for_face(
             # single original wall segment. Skip it rather than guess.
             continue
         wall_ids.append(edge["wall_id"])
+        confidences.append(float(edge.get("confidence", 0.75)))
         if page_id is None:
             page_id = edge.get("page_id")
-    return sorted(set(wall_ids)), page_id
+    return sorted(set(wall_ids)), page_id, confidences
+
+
+def _adaptive_wall_threshold(
+    wall_segments: Sequence[Dict[str, Any]],
+    default: float = 500.0,
+    min_threshold: float = 50.0,
+    max_threshold: float = 2000.0,
+    scale_factor: float = 0.25,
+) -> float:
+    """Derive the door/window-to-wall matching distance from the drawing's own
+    wall lengths instead of a fixed 500mm constant.
+
+    A hardcoded millimetre constant is fragile in two ways: this pipeline has
+    no verified way to read a DWG's real drawing units (all geometry is
+    *assumed* mm - see wiki/architecture.md), and even within mm, wall/door
+    scale varies a lot between drawings. Scaling the threshold off the
+    drawing's own median wall length adapts to whatever scale the drawing
+    actually turns out to be at, rather than assuming every drawing matches
+    the one 500mm constant was tuned against.
+    """
+    lengths = [
+        math.hypot(w["end"][0] - w["start"][0], w["end"][1] - w["start"][1])
+        for w in wall_segments
+        if w.get("start") and w.get("end")
+    ]
+    lengths = sorted(length for length in lengths if length > 0)
+    if not lengths:
+        return default
+
+    mid = len(lengths) // 2
+    median = lengths[mid] if len(lengths) % 2 else (lengths[mid - 1] + lengths[mid]) / 2.0
+    return max(min_threshold, min(max_threshold, median * scale_factor))
 
 
 def detect_openings(
     entities: Sequence[Dict[str, Any]],
     wall_segments: Sequence[Dict[str, Any]],
-    threshold: float = 500.0,
+    threshold: Optional[float] = None,
     progress_callback: Optional[ProgressCallback] = None,
-) -> List[Dict[str, Any]]:
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """For every door/window, find its nearest wall segment within `threshold`.
 
     Candidate walls are pre-filtered through a SpatialIndex query bounded to
@@ -140,8 +181,22 @@ def detect_openings(
     so distance-to-bbox <= distance-to-segment - any wall within `threshold`
     of the true segment is therefore guaranteed to also be within `threshold`
     of its bbox and show up in the candidate set.
+
+    `threshold=None` (the default) derives an adaptive threshold from the
+    drawing's own wall lengths (see `_adaptive_wall_threshold`) instead of a
+    fixed constant; pass an explicit value to override.
+
+    Returns `(openings, unmatched)`. Previously any door/window with no wall
+    within `threshold` was silently dropped - it never appeared in any room's
+    containment and left no trace of why. `unmatched` now records every such
+    entity (with its nearest distance, if any) so callers can warn instead of
+    the door just quietly vanishing from the data.
     """
+    if threshold is None:
+        threshold = _adaptive_wall_threshold(wall_segments)
+
     openings: List[Dict[str, Any]] = []
+    unmatched: List[Dict[str, Any]] = []
 
     wall_index = SpatialIndex(cell_size=max(16.0, threshold / 2.0))
     wall_by_id: Dict[str, Dict[str, Any]] = {}
@@ -159,8 +214,10 @@ def detect_openings(
     heartbeat = Heartbeat(total=len(candidates), callback=progress_callback, label="opening_detection")
     for entity in candidates:
         category = _entity_category(entity)
+        entity_id = str(entity.get("id") or entity.get("entity_id") or "")
         center = _entity_center(entity)
         if center is None:
+            unmatched.append({"entity_id": entity_id, "type": category, "reason": "no_resolvable_position"})
             heartbeat.tick()
             continue
 
@@ -175,11 +232,18 @@ def detect_openings(
 
         heartbeat.tick()
         if best_wall is None or best_distance > threshold:
+            unmatched.append({
+                "entity_id": entity_id,
+                "type": category,
+                "reason": "no_wall_within_threshold",
+                "nearest_distance": round(best_distance, 6) if best_wall is not None else None,
+                "threshold": round(threshold, 6),
+            })
             continue
 
         openings.append(
             {
-                "entity_id": str(entity.get("id") or entity.get("entity_id") or ""),
+                "entity_id": entity_id,
                 "type": category,
                 "wall_id": best_wall["entity_id"],
                 "distance": round(best_distance, 6),
@@ -189,7 +253,8 @@ def detect_openings(
     heartbeat.finish()
 
     openings.sort(key=lambda item: (item["type"], item["entity_id"], item["wall_id"]))
-    return openings
+    unmatched.sort(key=lambda item: (item["type"], item["entity_id"]))
+    return openings, unmatched
 
 
 def detect_spatial_containment(

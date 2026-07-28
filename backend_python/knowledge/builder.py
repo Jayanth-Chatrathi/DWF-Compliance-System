@@ -84,6 +84,17 @@ def build_knowledge_model(
         window_ids = [str(eid) for eid in contains.get("windows", [])]
         annotation_ids = [str(eid) for eid in contains.get("furniture", [])] + [str(eid) for eid in contains.get("symbols", [])]
 
+        # Reflects the room's actual weakest bordering wall (see
+        # spatial/rooms.py detect_rooms()) rather than a flat constant - a
+        # room bounded entirely by clean layer-matched walls is far more
+        # trustworthy than one with even one geometry_fallback-guessed wall,
+        # and that difference should be visible, not hidden behind "0.85"
+        # for every room regardless of how it was actually detected.
+        room_confidence = float(room.get("confidence", 0.85))
+        evidence = ["closed_wall_boundary_detected", "phase17_room_detection"]
+        if room_confidence < 0.6:
+            evidence.append("low_confidence_geometry_fallback_wall_in_boundary")
+
         room_model = KnowledgeRoom(
             id=room_id,
             name=room_id,
@@ -98,8 +109,8 @@ def build_knowledge_model(
                 "source_page": page_id,
                 "boundary_wall_ids": boundary_ids,
             },
-            confidence=0.85,
-            evidence=["closed_wall_boundary_detected", "phase17_room_detection"],
+            confidence=room_confidence,
+            evidence=evidence,
         )
         rooms_by_page.setdefault(page_id, []).append(room_model)
 
@@ -119,16 +130,27 @@ def build_knowledge_model(
                 "windows": list(room_model.window_ids),
                 "annotations": list(room_model.annotation_ids),
             }
+        page_rooms = rooms_by_page[page_id]
+        # Average of this page's own room confidences - a page where every
+        # room came from clean layer-matched walls should read as more
+        # trustworthy than one leaning on geometry_fallback guesses. A page
+        # with no detected rooms carries no such signal either way, so it
+        # keeps the prior neutral default rather than being marked "low".
+        page_confidence = (
+            round(sum(r.confidence for r in page_rooms) / len(page_rooms), 4)
+            if page_rooms
+            else 0.9
+        )
         pages.append(
             KnowledgePage(
                 id=page_id,
                 name=page_name,
-                rooms=sorted(rooms_by_page[page_id], key=lambda r: r.id),
+                rooms=sorted(page_rooms, key=lambda r: r.id),
                 provenance={
                     "source_page": page_id,
                     "page_entity_count": len(page_raw.get("entities", [])),
                 },
-                confidence=0.9,
+                confidence=page_confidence,
                 evidence=["phase15b_page_segmentation", "phase15c_normalized_semantic"],
             )
         )

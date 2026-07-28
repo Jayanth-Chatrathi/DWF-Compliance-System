@@ -31,7 +31,7 @@ def build_spatial_model(
 
     wall_graph = build_wall_graph(entities, progress_callback=_heartbeat_adapter("Building wall graph"))
     rooms, room_polygons = detect_rooms(wall_graph)
-    openings = detect_openings(
+    openings, unmatched_openings = detect_openings(
         entities,
         wall_graph.get("wall_segments", []),
         progress_callback=_heartbeat_adapter("Detecting door/window openings"),
@@ -43,6 +43,15 @@ def build_spatial_model(
         progress_callback=_heartbeat_adapter("Detecting room containment"),
     )
     warnings = _classification_warnings(entities, wall_graph, rooms)
+    if unmatched_openings:
+        door_count = sum(1 for o in unmatched_openings if o["type"] == "door")
+        window_count = sum(1 for o in unmatched_openings if o["type"] == "window")
+        sample_ids = ", ".join(o["entity_id"] for o in unmatched_openings[:10] if o["entity_id"])
+        warnings.append(
+            f"{len(unmatched_openings)} door/window entities ({door_count} door(s), "
+            f"{window_count} window(s)) were not attributed to any wall - they will not appear "
+            f"in any room's containment or door/window counts. Sample entity ids: {sample_ids}."
+        )
 
     model = {
         "source": str(page_semantic_path),
@@ -54,6 +63,7 @@ def build_spatial_model(
         },
         "rooms": rooms,
         "openings": openings,
+        "unmatched_openings": unmatched_openings,
         "spatial_containment": containment,
         "summary": {
             "wall_node_count": len(wall_graph.get("nodes", [])),
@@ -61,6 +71,7 @@ def build_spatial_model(
             "wall_network_count": len(wall_graph.get("components", [])),
             "room_count": len(rooms),
             "opening_count": len(openings),
+            "unmatched_opening_count": len(unmatched_openings),
             "wall_classification_method": wall_graph.get("classification_method", "none"),
         },
         "warnings": warnings,
@@ -71,6 +82,7 @@ def build_spatial_model(
             "wall_graph": wall_graph,
             "room_polygons": room_polygons,
             "openings": openings,
+            "unmatched_openings": unmatched_openings,
             "containment": containment,
         }
     }
@@ -94,7 +106,7 @@ def _classification_warnings(
     geometry_entity_count = sum(
         1
         for e in entities
-        if str(e.get("primitive_type") or e.get("type") or "").upper() in {"LINE", "POLYLINE", "LWPOLYLINE"}
+        if str(e.get("primitive_type") or e.get("type") or "").upper() in {"LINE", "POLYLINE", "LWPOLYLINE", "ARC"}
     )
 
     if geometry_entity_count and not wall_graph.get("wall_segments"):

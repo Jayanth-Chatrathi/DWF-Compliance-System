@@ -259,11 +259,18 @@ class JobChunker:
         summary = data.get("summary") or {}
         edges = data.get("wall_network", {}).get("edges") or []
         openings = data.get("openings") or []
+        unmatched = data.get("unmatched_openings") or []
 
         total_length = sum(float(e.get("length") or 0) for e in edges)
         longest = max((float(e.get("length") or 0) for e in edges), default=0.0)
         door_count = sum(1 for o in openings if o.get("type") == "door")
         window_count = sum(1 for o in openings if o.get("type") == "window")
+        unmatched_clause = (
+            f" {len(unmatched)} additional door/window entit{'y' if len(unmatched) == 1 else 'ies'} "
+            f"could not be matched to a wall and are not included in this count."
+            if unmatched
+            else ""
+        )
 
         return [Chunk(
             text=(
@@ -273,7 +280,7 @@ class JobChunker:
                 f"Total wall length: {total_length:.0f} mm ({total_length / 1000:.1f} m). "
                 f"Longest wall: {longest:.0f} mm. "
                 f"{summary.get('opening_count', len(openings))} opening(s): "
-                f"{door_count} door(s), {window_count} window(s)."
+                f"{door_count} door(s), {window_count} window(s).{unmatched_clause}"
             ),
             metadata=self._meta("spatial_summary"),
         )]
