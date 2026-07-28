@@ -27,6 +27,7 @@ from query.engine import CADQueryEngine
 from fastapi import Depends
 
 from .auth import get_current_user
+from .org import get_current_org
 from . import db
 
 from .models import (
@@ -60,6 +61,9 @@ _JOB_TTL_HOURS = float(os.getenv("DWF_JOB_TTL_HOURS", "24"))
 _JOB_TTL_NO_RAG_HOURS = _JOB_TTL_HOURS * 3
 
 router = APIRouter()
+@router.get("/whoami")
+def whoami(user: dict = Depends(get_current_user), org_id: str = Depends(get_current_org)) -> dict:
+    return {"user_id": user.get("sub"), "email": user.get("email"), "org_id": org_id}
 _status_lock = threading.Lock()
 
 
