@@ -136,12 +136,25 @@ class SpatialIndex:
 
 
 class _GridBackend:
+    # A bounding box spanning more than this many grid cells is treated as
+    # degenerate (bad units, malformed/block-expanded entity, etc) rather than
+    # enumerated cell-by-cell - insert() would otherwise loop over an unbounded
+    # (potentially billions-sized) range and hang the whole pipeline on a
+    # single bad entity. Such entities go in a small overflow list instead,
+    # checked directly (O(overflow count), not O(cells)) on every query.
+    _MAX_CELLS_PER_ENTITY = 4096
+
     def __init__(self, cell_size: float = 512.0) -> None:
         self._cell_size = max(1.0, float(cell_size))
         self._cells: Dict[Tuple[int, int], Set[str]] = defaultdict(set)
         self._entity_cells: Dict[str, List[Tuple[int, int]]] = {}
+        self._overflow: Dict[str, Bounds] = {}
 
     def insert(self, entity_id: str, bounds: Bounds) -> None:
+        if self._cell_span(bounds) > self._MAX_CELLS_PER_ENTITY:
+            self._entity_cells[entity_id] = []
+            self._overflow[entity_id] = bounds
+            return
         cells = list(self._cells_for(bounds))
         self._entity_cells[entity_id] = cells
         for cell in cells:
@@ -149,6 +162,7 @@ class _GridBackend:
 
     def remove(self, entity_id: str, bounds: Bounds) -> None:
         _ = bounds
+        self._overflow.pop(entity_id, None)
         cells = self._entity_cells.pop(entity_id, [])
         for cell in cells:
             bucket = self._cells.get(cell)
@@ -160,8 +174,22 @@ class _GridBackend:
 
     def intersects(self, query_bounds: Bounds) -> List[str]:
         out: Set[str] = set()
+        if self._cell_span(query_bounds) > self._MAX_CELLS_PER_ENTITY:
+            # The query itself is degenerate/huge (e.g. an overflow entity's own
+            # expanded bbox) - fall back to a bounded scan: every normal-grid
+            # entity plus every other overflow entity, checked by real bounds
+            # instead of enumerating cells.
+            for bucket in self._cells.values():
+                out.update(bucket)
+            for entity_id, bounds in self._overflow.items():
+                if bounds.intersects(query_bounds):
+                    out.add(entity_id)
+            return sorted(out)
         for cell in self._cells_for(query_bounds):
             out.update(self._cells.get(cell, set()))
+        for entity_id, bounds in self._overflow.items():
+            if bounds.intersects(query_bounds):
+                out.add(entity_id)
         # Sorted, not just list(out): entity ids are strings, and Python randomizes
         # str hashing per process (no PYTHONHASHSEED pinned anywhere in this repo), so
         # set iteration order - and therefore candidate order here - is not guaranteed
@@ -171,12 +199,25 @@ class _GridBackend:
         # the single point that makes all of them deterministic for free.
         return sorted(out)
 
+    def _cell_span(self, bounds: Bounds) -> float:
+        span_x = (bounds.max_x - bounds.min_x) / self._cell_size + 1.0
+        span_y = (bounds.max_y - bounds.min_y) / self._cell_size + 1.0
+        span = span_x * span_y
+        # NaN compares False against everything, including _MAX_CELLS_PER_ENTITY,
+        # so a NaN/inf bound (corrupt geometry) would otherwise slip past this
+        # overflow check and hit the same unbounded math.floor() range in
+        # _cells_for() - treat non-finite spans as maximally degenerate instead.
+        return span if math.isfinite(span) else math.inf
+
     def nearest(self, center: Tuple[float, float], limit: int) -> List[str]:
         _ = center
         _ = limit
         return []
 
     def _cells_for(self, bounds: Bounds) -> Iterable[Tuple[int, int]]:
+        if not (math.isfinite(bounds.min_x) and math.isfinite(bounds.max_x)
+                and math.isfinite(bounds.min_y) and math.isfinite(bounds.max_y)):
+            return
         min_cx = int(math.floor(bounds.min_x / self._cell_size))
         max_cx = int(math.floor(bounds.max_x / self._cell_size))
         min_cy = int(math.floor(bounds.min_y / self._cell_size))
