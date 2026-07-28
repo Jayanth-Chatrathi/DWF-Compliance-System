@@ -1,4 +1,4 @@
-# DWF Compliance Analyzer
+# Axiom: DWG Compliance Analyzer
 
 End-to-end building-drawing compliance pipeline with a FastAPI backend, React frontend, DWG/DXF
 normalization, spatial analysis, a RAG chat layer, and account-wide persistence.
