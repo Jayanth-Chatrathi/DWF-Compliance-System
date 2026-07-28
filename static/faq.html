@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>FAQ — DWF Compliance System</title>
+<style>
+  :root {
+    --bg: #0b0d12;
+    --panel: #12151c;
+    --border: #232733;
+    --text: #e7e9ee;
+    --muted: #9aa2b1;
+    --accent: #5b8cff;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f6f7f9;
+      --panel: #ffffff;
+      --border: #e2e5eb;
+      --text: #1b1f27;
+      --muted: #5b6270;
+      --accent: #2f5fd6;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.55;
+  }
+  header {
+    padding: 2.5rem 1.5rem 1.5rem;
+    max-width: 780px;
+    margin: 0 auto;
+  }
+  header h1 { margin: 0 0 0.4rem; font-size: 1.7rem; }
+  header p { margin: 0; color: var(--muted); }
+  main {
+    max-width: 780px;
+    margin: 0 auto;
+    padding: 0 1.5rem 4rem;
+  }
+  .search {
+    width: 100%;
+    padding: 0.7rem 0.9rem;
+    margin: 1rem 0 1.75rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--text);
+    font-size: 0.95rem;
+  }
+  .search:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  section { margin-bottom: 2.25rem; }
+  section > h2 {
+    font-size: 0.8rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 0.4rem;
+    margin-bottom: 0.9rem;
+  }
+  details {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    margin-bottom: 0.6rem;
+    padding: 0.15rem 1rem;
+  }
+  details[open] { padding-bottom: 0.9rem; }
+  summary {
+    cursor: pointer;
+    font-weight: 600;
+    padding: 0.85rem 0;
+    list-style: none;
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+  summary::-webkit-details-marker { display: none; }
+  summary::after {
+    content: "+";
+    color: var(--accent);
+    font-weight: 400;
+    flex: none;
+  }
+  details[open] summary::after { content: "\2212"; }
+  .a { color: var(--muted); font-size: 0.95rem; }
+  .a p { margin: 0.4rem 0; }
+  .a code {
+    background: rgba(127,127,127,0.15);
+    padding: 0.1rem 0.35rem;
+    border-radius: 4px;
+    font-size: 0.88em;
+  }
+  .a ul { margin: 0.4rem 0; padding-left: 1.2rem; }
+  .hidden { display: none !important; }
+  .empty { color: var(--muted); text-align: center; padding: 2rem 0; display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>DWF Compliance System — FAQ</h1>
+  <p>Common questions about uploading drawings, how extraction and compliance checking work, accounts, and troubleshooting.</p>
+</header>
+<main>
+  <input class="search" type="search" id="q" placeholder="Search the FAQ…" autocomplete="off" />
+  <p class="empty" id="empty">No questions match your search.</p>
+
+  <section data-cat="Getting started">
+    <h2>Getting started</h2>
+
+    <details>
+      <summary>What file formats can I upload?</summary>
+      <div class="a">
+        <p>Only <code>.dwg</code> files are supported right now. Other CAD formats (DXF, DWF/DWFx, etc.)
+        aren't accepted for upload.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What does the system do with my drawing?</summary>
+      <div class="a">
+        <p>Your DWG is read and turned into structured drawing data — the shapes, layers, and how
+        elements relate to one another (connected, overlapping, nearby, and so on). That structured
+        data is then checked against a set of compliance rules, and you get back a compliance report you
+        can review, plus a Data Viewer to explore what was found in your drawing.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How long does processing take?</summary>
+      <div class="a">
+        <p>It depends on the size and complexity of your drawing. You can watch live progress on the job
+        status screen after upload — most drawings finish in well under a few minutes.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Do I need an account?</summary>
+      <div class="a">
+        <p>Yes. <a href="http://localhost:5173" target="_blank" rel="noopener">Sign in or create an
+        account</a> before uploading. Your uploads, compliance reports, and chat history are saved to
+        your account so you can come back to them later.</p>
+      </div>
+    </details>
+  </section>
+
+  <section data-cat="Compliance results">
+    <h2>Compliance results</h2>
+
+    <details>
+      <summary>What do the compliance results mean?</summary>
+      <div class="a">
+        <p>Each item in your report checks a specific requirement against your drawing (things like
+        required elements, spacing/clearances, and how elements relate to each other) and shows a
+        pass/fail with supporting detail so you can see exactly why.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Why do some measurements or results look off?</summary>
+      <div class="a">
+        <p>Right now, measurements from uploaded drawings are read assuming they're in
+        <strong>millimeters</strong>. If your drawing was actually created in inches, feet, or another
+        unit, measurements and any results that depend on them may look scaled incorrectly. If you're
+        unsure what unit your drawing uses, mention it when reviewing your results.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Can I ask questions about my drawing instead of just reading the report?</summary>
+      <div class="a">
+        <p>Yes — every job has a chat panel. Open your job and ask about specific elements,
+        relationships, or compliance findings in plain language. Your conversation is saved with the job
+        so you can pick it back up later.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>If I upload the same drawing twice, will I get the same result?</summary>
+      <div class="a">
+        <p>Yes — the same drawing should always produce the same compliance report. If you ever see
+        different results from re-uploading the exact same file, that's worth flagging to your account
+        contact as unexpected.</p>
+      </div>
+    </details>
+  </section>
+
+  <section data-cat="Account and privacy">
+    <h2>Account & privacy</h2>
+
+    <details>
+      <summary>Who can see my drawings and results?</summary>
+      <div class="a">
+        <p>Only you. Your uploads, compliance reports, and chat history are private to your account and
+        aren't visible to other users.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>I forgot my password — what do I do?</summary>
+      <div class="a">
+        <p>Go to the <a href="http://localhost:5173" target="_blank" rel="noopener">sign-in page</a> and
+        select <strong>Forgot password?</strong>. Enter your email and we'll send you a link to reset it.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do I create an account?</summary>
+      <div class="a">
+        <p>Go to the <a href="http://localhost:5173" target="_blank" rel="noopener">sign-in page</a> and
+        switch to <strong>Sign up</strong>. You'll need a first/last name, email, and a password that
+        meets the listed requirements (8+ characters, uppercase, lowercase, a number, and a symbol).</p>
+      </div>
+    </details>
+  </section>
+
+  <section data-cat="Troubleshooting">
+    <h2>Troubleshooting</h2>
+
+    <details>
+      <summary>My upload failed — what should I check?</summary>
+      <div class="a">
+        <ul>
+          <li>Make sure the file is a valid <code>.dwg</code> and isn't corrupted.</li>
+          <li>Make sure you're signed in — uploads require an account.</li>
+          <li>Try again in a moment — occasional hiccups can resolve themselves on retry.</li>
+        </ul>
+        <p>If uploads keep failing, reach out to your account contact for help.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>My job seems stuck and never finishes.</summary>
+      <div class="a">
+        <p>Refresh the job status page first. If it's still not moving after a few minutes, reach out to
+        your account contact with the job name/date so it can be looked into.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>I have a question this FAQ doesn't answer.</summary>
+      <div class="a">
+        <p>Reach out to your account contact — they can help directly or route your question to the
+        right person.</p>
+      </div>
+    </details>
+  </section>
+</main>
+
+<script>
+  const search = document.getElementById("q");
+  const items = Array.from(document.querySelectorAll("details"));
+  const sections = Array.from(document.querySelectorAll("section"));
+  const empty = document.getElementById("empty");
+
+  search.addEventListener("input", () => {
+    const term = search.value.trim().toLowerCase();
+    let anyVisible = false;
+
+    items.forEach((el) => {
+      const text = el.textContent.toLowerCase();
+      const match = !term || text.includes(term);
+      el.classList.toggle("hidden", !match);
+      if (match) anyVisible = true;
+      if (term && match) el.open = true;
+      if (!term) el.open = false;
+    });
+
+    sections.forEach((sec) => {
+      const visible = Array.from(sec.querySelectorAll("details")).some(
+        (d) => !d.classList.contains("hidden")
+      );
+      sec.classList.toggle("hidden", !visible);
+    });
+
+    empty.style.display = anyVisible ? "none" : "block";
+  });
+</script>
+</body>
+</html>
