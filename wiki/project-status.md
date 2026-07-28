@@ -93,6 +93,19 @@ pipeline) that these later docs supersede. **Do not treat `PROJECT_STATUS.md` as
   `api/db.py` (service-role key, bypasses RLS). Only `compliance_report.json` is durably persisted per
   job; raw pipeline artifacts remain local scratch files under a TTL sweep. Chat turns persist
   per-message. See [[pipeline]] section 5 and [[architecture]]'s "Account-wide persistence" note.
+- **Persistence re-scoped from user to org, and a BCNF violation fixed (2026-07-28, git `7c2cf85`,
+  GitHub issue #8)**: the persistence above was user-scoped only until this fix — a teammate's scan
+  was invisible to anyone else in the same org, and `/chat/{job_id}` had no ownership check at all.
+  `db/migrations/0003_org_scope_dwf_tables.sql` added `org_id` to `dwf_jobs` (backfilled from
+  `memberships`), and `api/routes.py` now wires PR #6's `get_current_org` into every route that
+  touches persistence. A full-schema BCNF audit (requested explicitly, not just the new column) found
+  `dwf_chat_messages.user_id` was a genuine violation — functionally dependent on `job_id`, which
+  wasn't a key of that table — duplicated identically across every message in a job; fixed by
+  dropping the column and deriving ownership via a join through `dwf_jobs.job_id` instead. Verified
+  live against the migrated Supabase data (not just tests): `list_jobs`, `get_job_org`,
+  `get_chat_history`, `get_compliance_report` all confirmed working. `organizations`, `memberships`,
+  and the pre-existing org-scoped `jobs` table were checked too — no violations found there. See
+  [[pipeline]] (end of section 5) for the full writeup.
 - **RAG retrieval fixed for aggregate questions with a precomputed summary chunk** (project/page/
   spatial/compliance totals) — see [[pipeline]] section 4's retrieval-accuracy-fix note. **Still open**:
   no fix yet for aggregate questions without a precomputed summary chunk (e.g. total wall count) — those

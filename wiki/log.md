@@ -536,3 +536,52 @@ both report files written, `/jobs` reports the scan as clickable, and the PDF st
 9903's correct facts (645 m², 30 x 21.5 m, survey 86/7971, 30 m road, zone Muzeira'a / Al Rahmaniya).
 Suite 176 -> **174 passed / 1 skipped** (the two removed tests covered `find_dwgread`'s resolution
 order, which no longer exists); the real-DWG integration test passes with no env vars set at all.
+
+## [2026-07-28] ingest | Org-scoped persistence + BCNF fix (GitHub issue #8, git `7c2cf85`)
+
+Read the request to org-scope `dwf_jobs`/`dwf_chat_messages` now that PR #6 (`api/org.py`'s
+`get_current_org`) was merged and the one real test account was assigned to an org, plus an explicit
+ask to audit the whole persistence schema for BCNF compliance rather than just wiring in org_id.
+
+Confirmed via the live Supabase schema (PostgREST OpenAPI introspection, not just docs) that the
+pre-existing org-scoped `jobs` table has no `filename`/`compliance_report` columns and there is no
+unified `chat_messages` table at all - so "migrate into the unified table" as originally scoped in
+`wiki/project-status.md`/the Obsidian vault's `DWF-Account-Persistence-Scope.md` isn't a straight
+data copy; it would mean altering a table owned by another team's system. Chose instead to keep
+`dwf_jobs`/`dwf_chat_messages` as their own tables and org-scope them directly, avoiding any
+cross-team schema coordination.
+
+Wrote `db/migrations/0003_org_scope_dwf_tables.sql`: added `org_id` (not null, FK to
+`organizations`) to `dwf_jobs`, backfilled from `memberships` (verified beforehand that the backfill
+was unambiguous - the one uploader with data belongs to exactly one org). Updated RLS on `dwf_jobs`
+to check org membership instead of `auth.uid() = user_id`.
+
+BCNF audit of the whole schema (`dwf_jobs`, `dwf_chat_messages`, `organizations`, `memberships`, the
+pre-existing `jobs` table) found one real, pre-existing violation: `dwf_chat_messages.user_id` was
+functionally dependent on `job_id` (every message in a job has the same owner) but `job_id` was not
+a key of that table (`id` is - many messages share one `job_id`), so `user_id` was duplicated
+identically across every message row of a job. Confirmed directly in the live data before writing
+the fix. Dropped the column in the same migration; ownership is now derived via a join through
+`dwf_jobs.job_id` - both in the updated RLS policy and in `api/db.py`'s `get_chat_history`, using a
+PostgREST embedded-resource filter (`dwf_jobs!inner(org_id)`). No other table had this class of
+issue.
+
+Updated `api/db.py` (`list_jobs`/`get_compliance_report`/`get_chat_history` now take `org_id`;
+`append_chat_message` no longer takes or stores `user_id`/`org_id` at all; new `get_job_org(job_id)`
+helper) and `api/routes.py` (wired `Depends(get_current_org)` into `/jobs`, `/upload`,
+`/results/{job_id}/raw/{artifact}`, `/chat/{job_id}`, `/chat/{job_id}/history`; `/chat/{job_id}` now
+403s on an org mismatch, but still allows jobs with no recorded org through rather than locking out
+everything uploaded before this fix).
+
+Had the user run the migration manually via the Supabase SQL editor (no DDL access via the
+service-role REST client). Verified afterward against the live schema and live data, not just the
+test suite: introspected the post-migration column list directly (`dwf_jobs.org_id` present,
+`dwf_chat_messages.user_id` gone), then called `list_jobs`, `get_job_org`, `get_chat_history` (12
+messages round-tripped correctly through the new join for a job that had chat history before the
+migration), and `get_compliance_report` directly against production data. 178 passed / 1 skipped
+(unrelated, gated on `DWG_TEST_SAMPLE`) after the code changes.
+
+Filed GitHub issue #8 (user-story format, matching issue #5's convention) documenting this
+retrospectively with acceptance criteria checked off. Updated `wiki/index.md` (new top banner),
+`wiki/pipeline.md` (new subsection at the end of section 5), and `wiki/project-status.md` (new
+bullet in the "Verified directly against code (2026-07-28)" section).

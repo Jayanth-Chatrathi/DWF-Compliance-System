@@ -303,6 +303,40 @@ the DXF-first pivot and describe the extractor package, not the current primary 
 Treat them as a pattern reference for the fallback extractor, not as the current recommended integration
 for new work (use the `/process` job API instead).
 
+**Persistence re-scoped from per-user to per-org, and a BCNF violation fixed (2026-07-28, git
+`7c2cf85`, GitHub issue #8).** `dwf_jobs`/`dwf_chat_messages` (see [[project-status]] /
+[[DWF-Account-Persistence-Scope]]) were user-scoped only until now: `GET /jobs` only showed the
+requester's own uploads (invisible to teammates in the same firm), and `POST /chat/{job_id}` had no
+ownership check beyond the job existing on disk. PR #6 had already added `api/org.py`'s
+`get_current_org` (resolves org via the `memberships` table; auto-picks the org if the user belongs
+to exactly one, requires an `X-Org-Id` header if more than one, 403s if none) but nothing used it yet.
+`db/migrations/0003_org_scope_dwf_tables.sql` added `org_id` (not null, FK to `organizations`,
+backfilled from `memberships`) to `dwf_jobs`, and `api/routes.py` now wires
+`Depends(get_current_org)` into `/jobs`, `/upload`, `/results/{job_id}/raw/{artifact}`,
+`/chat/{job_id}`, `/chat/{job_id}/history`; `/chat/{job_id}` 403s if the job belongs to a different
+org (jobs with no recorded org — i.e. from before this fix — are still let through rather than
+locked out). `api/db.py`'s `list_jobs`/`get_compliance_report`/`get_chat_history` now take `org_id`
+instead of `user_id`; new `get_job_org(job_id)` authorizes a bare `job_id` against the requester's
+org.
+
+Separately, this surfaced a real pre-existing normalization bug, not just a missing feature:
+`dwf_chat_messages.user_id` was functionally dependent on `job_id` (every message in a job has the
+same owner) while `job_id` was not a key of that table (`id` is — many messages share one `job_id`),
+a textbook BCNF violation, directly visible in the data as an identical `user_id` duplicated across
+every message row of a job. Fixed by dropping the column; ownership is now derived via a join
+through `dwf_jobs.job_id` (both in the updated RLS policy and in `get_chat_history`'s PostgREST
+embedded-resource filter `dwf_jobs!inner(org_id)`) rather than stored a second time. Checked the
+rest of the schema (`organizations`, `memberships`, the pre-existing org-scoped `jobs` table) for the
+same class of violation — none found, all clean single-key-determinant tables. Verified end to end
+against the live migrated Supabase data (not just the test suite): `list_jobs`, `get_job_org`,
+`get_chat_history` (12 messages round-tripped through the new join), `get_compliance_report` all
+confirmed working post-migration; 178 passed / 1 skipped.
+
+**Still separate from the org system's own `jobs` table** — that table has no `filename`/
+`compliance_report` columns and there's no unified `chat_messages` table at all, so full
+consolidation onto one shared table remains a bigger, not-yet-scheduled cross-team schema change
+(see [[DWF-Account-Persistence-Scope]]'s open items).
+
 ## Reproducibility tooling
 
 `process_dwg.py` has its own local `_write_run_manifest()` (writes `run_manifest.json`: per-artifact

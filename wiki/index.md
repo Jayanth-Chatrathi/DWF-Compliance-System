@@ -7,7 +7,21 @@ sources: []
 
 Synthesized project knowledge base for DWF-Compliance-System. Start here each session.
 
-**Latest, as of 2026-07-28: the last CloudConvert dependency is gone — the system is DWG-only end
+**Latest, as of 2026-07-28 (git `7c2cf85`, GitHub issue #8): account persistence is now org-scoped,
+not user-scoped, and a real BCNF violation got fixed along the way.** `dwf_jobs`/`dwf_chat_messages`
+previously only ever scoped data to the uploading `user_id` — a teammate's scan was invisible to
+anyone else at the same firm, and `POST /chat/{job_id}` had no ownership check at all. PR #6's
+`api/org.py` (`get_current_org`, resolves org via `memberships`) is now wired into the routes that
+touch Postgres persistence, backed by `db/migrations/0003_org_scope_dwf_tables.sql` (adds `org_id`
+to `dwf_jobs`, backfilled from `memberships`). Auditing the whole persistence schema for BCNF
+compliance (as requested) turned up a genuine violation: `dwf_chat_messages.user_id` was
+functionally dependent on `job_id` — every message in a job has the same owner — but `job_id` wasn't
+a key of that table, so the same `user_id` was silently duplicated across every message row of a
+job. Fixed by dropping the column; ownership is now derived via a join through `dwf_jobs.job_id`
+instead of stored twice. Verified end to end against the live migrated Supabase data. See
+[[pipeline]] (bottom of section 5) and [[project-status]] for detail.
+
+**Also as of 2026-07-28: the last CloudConvert dependency is gone — the system is DWG-only end
 to end.** The 2026-07-21 rewrite below converted the `/upload` orchestrator (`process_dwg.py`) to
 Aspose.CAD but left the **compliance flow** (`backend_python/flow/`, the LangGraph pipeline behind
 `run_flow.py` that renders the PDF report) still calling CloudConvert to make a DXF and to emit the
