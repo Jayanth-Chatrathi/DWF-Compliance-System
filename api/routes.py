@@ -114,7 +114,18 @@ def _write_json(path: Path, payload: Dict[str, Any]) -> None:
 
 
 def _read_json(path: Path) -> Dict[str, Any]:
-    raw = path.read_text(encoding="utf-8")
+    # Mirrors the retry in _write_json: Windows can transiently reject a read
+    # (PermissionError/sharing violation) while a concurrent writer's
+    # os.replace() is in flight on the same path.
+    raw = None
+    for attempt in range(5):
+        try:
+            raw = path.read_text(encoding="utf-8")
+            break
+        except PermissionError:
+            time.sleep(0.03 * (attempt + 1))
+    if raw is None:
+        raw = path.read_text(encoding="utf-8")
     try:
         payload = json.loads(raw)
         if isinstance(payload, dict):
