@@ -1,4 +1,4 @@
-# DWG Compliance Analyzer
+# Axiom: DWG Compliance Analyzer
 
 End-to-end DWG processing pipeline with a FastAPI backend, React frontend, CAD normalization,
 relation detection, knowledge graph generation, and compliance evaluation.
