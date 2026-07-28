@@ -1,4 +1,4 @@
-"""Integration tests for process_dwf.py's process_dwg() (Aspose.CAD-backed DWG pipeline).
+"""Integration tests for process_dwg.py's process_dwg() (Aspose.CAD-backed DWG pipeline).
 
 Uses tests/fixtures/sample_entities.dxf as the source file: AsposeDwgParser reads DXF and DWG
 alike (Aspose.CAD is a multi-format CAD library, not DWG-only - see dwg/parser.py's module
@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from process_dwf import process_dwg
+from process_dwg import process_dwg
 
 
 class TestProcessDwgIntegration(unittest.TestCase):

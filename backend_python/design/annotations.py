@@ -1,9 +1,10 @@
-"""Read a converted DXF into a DesignModel via annotation analysis (deterministic).
+"""Turn a drawing's text annotations into a checkable DesignModel (pure, deterministic).
 
-Geometry in a plotted DXF lives inside per-viewport blocks; the readable design facts live in
-the MTEXT/TEXT annotations (floor labels, unit names, AREA= callouts, SETBACK notes, plot no,
-road/corridor widths). We extract those, pair units to their nearest area within each block,
-and infer per-block floor context. Everything here is pure and order-stable given a fixed DXF.
+The readable design facts in a plotted architectural drawing live in its MTEXT/TEXT annotations:
+floor labels, unit names, AREA= callouts, SETBACK notes, plot no, road/corridor widths. This
+module holds that analysis and nothing else -- it takes an already-extracted stream of
+`(text, x, y, owner_block)` tuples, so the same logic serves any front end that can produce
+annotations. `dwg_reader.py` supplies them from a DWG via Aspose.CAD.
 
 Design philosophy: prefer text-derived facts (high confidence) and never over-claim geometry.
 The as-drawn setback is taken as the *modal* value of plausible dimensions found next to
@@ -14,17 +15,16 @@ than asserted as a precise measurement.
 from __future__ import annotations
 
 import logging
-import os
 import re
 from collections import Counter, defaultdict
-from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
-
-import ezdxf
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from .models import DesignModel, SetbackAnnotation, Unit
 
 LOGGER = logging.getLogger(__name__)
+
+# One annotation: its cleaned text, insertion x/y, and the block that owns it.
+Annotation = Tuple[str, float, float, str]
 
 _FMT = re.compile(r"\\[A-Za-z][^;\\]*;")
 _CONTEXT = re.compile(r"\b(PLAN|LVL|LEVEL|FLOOR|FLR)\b", re.I)
@@ -58,29 +58,17 @@ _KIND_BY_PREFIX = {
 }
 
 
-def _clean(text: str) -> str:
+def clean_text(text: str) -> str:
+    """Strip DXF/DWG inline formatting codes down to readable text.
+
+    Handles the codes that arrive verbatim from a raw DWG read: font/colour/alignment runs
+    (`\\fVerdana|b0|i0|c0|p34;`, `\\A1;`, `\\pxi-3,l4,t4;`), paragraph breaks, non-breaking
+    spaces, over/underline and degree escapes, and MTEXT's grouping braces.
+    """
     s = _FMT.sub("", text).replace("\\P", " ").replace("\\~", " ")
     s = s.replace("%%U", "").replace("%%u", "").replace("%%D", "deg").replace("%%d", "deg")
     s = re.sub(r"[{}]", "", s)
     return re.sub(r"\s+", " ", s).strip()
-
-
-def _iter_texts(doc) -> Iterable[Tuple[str, float, float, str]]:
-    for block in doc.blocks:
-        for e in block:
-            kind = e.dxftype()
-            try:
-                if kind == "MTEXT":
-                    raw, ins = e.plain_text(), e.dxf.insert
-                elif kind == "TEXT":
-                    raw, ins = e.dxf.text, e.dxf.insert
-                else:
-                    continue
-                txt = _clean(raw)
-                if txt:
-                    yield txt, float(ins[0]), float(ins[1]), block.name
-            except Exception:  # never let one malformed entity abort the read
-                continue
 
 
 def _floors_in(text: str) -> List[str]:
@@ -120,25 +108,37 @@ def _nearest(px: float, py: float, points: List[Tuple[float, float, object]]) ->
     return best
 
 
-def read_design(dxf_path: "os.PathLike | str") -> DesignModel:
-    dxf_path = Path(dxf_path)
-    doc = ezdxf.readfile(str(dxf_path))
-    texts = list(_iter_texts(doc))
-    model = DesignModel(source_dxf=dxf_path.name, text_annotation_count=len(texts))
+def build_design_model(texts: Sequence[Annotation], source_drawing: str) -> DesignModel:
+    """Analyse `(text, x, y, block)` annotations into a DesignModel. Pure and order-stable."""
+    texts = list(texts)
+    model = DesignModel(source_drawing=source_drawing, text_annotation_count=len(texts))
 
     by_block: Dict[str, List[Tuple[str, float, float]]] = defaultdict(list)
     for txt, x, y, block in texts:
         by_block[block].append((txt, x, y))
     all_texts = [t for t, _, _, _ in texts]
 
-    # ---- plot number: most frequent 4-digit token in plot-context / standalone ----
-    plot_counts: Dict[str, int] = defaultdict(int)
+    # ---- plot number: prefer tokens explicitly labelled "PLOT", else most frequent bare token ----
+    # A site plan labels the *neighbouring* plots too, as bare numbers next to their boundaries,
+    # and there are usually more of those than of the subject plot's own callouts. Ranking any
+    # 4-digit token by raw frequency therefore elects a neighbour. An explicit "PLOT 9903"
+    # callout is a far stronger signal, so labelled tokens outrank bare ones outright.
+    labelled_counts: Dict[str, int] = defaultdict(int)
+    bare_counts: Dict[str, int] = defaultdict(int)
     for txt in all_texts:
-        if "PLOT" in txt.upper() or _NUMERIC.match(txt.strip()):
-            for tok in re.findall(r"\b(\d{4})\b", txt):
-                plot_counts[tok] += 1
+        is_labelled = "PLOT" in txt.upper()
+        if not is_labelled and not _NUMERIC.match(txt.strip()):
+            continue
+        for tok in re.findall(r"\b(\d{4})\b", txt):
+            (labelled_counts if is_labelled else bare_counts)[tok] += 1
+    plot_counts = labelled_counts or bare_counts
     ranked = sorted(plot_counts, key=lambda k: (-plot_counts[k], k))
-    model.plot_no_candidates = ranked[:6]
+    # Neighbours are labelled too, so frequency alone cannot always elect the subject plot. The
+    # certificate is the authority (plot_engine reconciles against this list), so the list is kept
+    # wide and inclusive rather than tight -- a plot that never appears here cannot be reconciled.
+    if labelled_counts:
+        ranked += [t for t in sorted(bare_counts, key=lambda k: (-bare_counts[k], k)) if t not in plot_counts]
+    model.plot_no_candidates = ranked[:10]
     model.plot_no = ranked[0] if ranked else ""
 
     # ---- floors present + height code ----

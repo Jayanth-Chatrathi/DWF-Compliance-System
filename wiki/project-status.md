@@ -34,8 +34,8 @@ sources: [docs/archived/PROJECT_MIGRATION_REPORT.md, docs/archived/MIGRATION_CLE
   (`'_MockResponse' object has no attribute 'status_code'` in `conversion/cloudconvert.py:88`'s retry
   logic), not a pipeline-correctness issue, but it means CloudConvert-path tests are currently red, not
   green.
-- **DXF-first pipeline is real, not just documented intent**: `backend_python/process_dwf.py` (548
-  lines, `process_dwf()` orchestrator) and `backend_python/pipeline/processor.py`
+- **DXF-first pipeline is real, not just documented intent**: `backend_python/process_dwg.py` (548
+  lines, `process_dwg()` orchestrator) and `backend_python/pipeline/processor.py`
   (`PipelineProcessor`, `CadKnowledgeBuilderAdapter`) implement the full ingestion → DXF → CAD model →
   relations → knowledge → compliance flow described in [[pipeline]]. This is not a stub.
 - **`backend_python/compliance/`** (`engine.py`, `models.py`, `report.py`, `rules.py`) is implemented,
@@ -46,10 +46,10 @@ sources: [docs/archived/PROJECT_MIGRATION_REPORT.md, docs/archived/MIGRATION_CLE
   `/chat/{job_id}`, `/query/{job_id}`, `/rag/status/{job_id}` in `api/routes.py`. This entire subsystem
   postdates every archived doc (git commit `ee0da9c "feat: add RAG system for DXF design querying"`)
   and was previously undocumented in this wiki.
-- **`backend_python/entity_store/`**: implemented (~248 lines), used by `process_dwf.py` to build the
+- **`backend_python/entity_store/`**: implemented (~248 lines), used by `process_dwg.py` to build the
   entity registry.
 - **`fallback/w2d/`**: confirmed genuinely dead code. Repo-wide grep for `fallback.w2d` / `fallback/w2d`
-  imports outside the package itself returns nothing — nothing in `api/`, `backend_python/process_dwf.py`,
+  imports outside the package itself returns nothing — nothing in `api/`, `backend_python/process_dwg.py`,
   `pipeline/`, or elsewhere imports it. Safe to treat as archived-in-place, matching
   [[known-issues-history]]'s account.
 - **`dwf_extractor_cpp/`**: not rebuilt or re-checked in this pass (out of scope: no C++ toolchain

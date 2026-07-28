@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -126,8 +127,10 @@ def extract_planning_rules(
     # cache so repeated runs make no API calls. The offline 'cache' backend uses the seeds.
     use_seeds = backend == "cache"
     rasters = list(rasters)
-    found: Dict[str, dict] = {}
-    images_used: List[dict] = []
+    # Every certificate is collected before any is chosen. A DWG routinely embeds the certificates
+    # of the *neighbouring* plots as well as the subject plot's, so "first plot certificate seen"
+    # is not good enough — see _select_plot_certificate.
+    candidates: List[dict] = []
     for raster in rasters:
         raster = Path(raster)
         sha = _sha256(raster)
@@ -138,21 +141,74 @@ def extract_planning_rules(
             continue
         kind = entry.get("kind")
         if kind in ("planning_conditions", "plot_certificate"):
-            found[kind] = _coerce_fields(entry.get("fields", {}))
-            images_used.append({"file": raster.name, "sha256": sha, "kind": kind})
+            candidates.append({
+                "kind": kind,
+                "fields": _coerce_fields(entry.get("fields", {})),
+                "image": {"file": raster.name, "sha256": sha, "kind": kind},
+            })
             LOGGER.info("Recognized %s certificate: %s", kind, raster.name)
-        if "planning_conditions" in found and "plot_certificate" in found:
-            break  # both certs found — stop early (saves API calls on live backends)
 
-    if "planning_conditions" not in found:
+    conditions = [c for c in candidates if c["kind"] == "planning_conditions"]
+    if not conditions:
         raise GuidelineExtractionError(
-            f"No planning-conditions certificate recognized among {len(rasters)} guideline raster(s). "
-            "A source .dwg usually carries only low-resolution OLE cert previews, not OCR-able rasters "
-            "— supply the plotted .dwf (or a high-res cert image) via --guidelines / guidelines_path, "
-            "run with --backend gemini, or seed guidelines/seeded/<sha16>.json."
+            f"No planning-conditions certificate recognized among {len(rasters)} raster(s) embedded "
+            "in the drawing. Run with --backend gemini to read them live, or seed "
+            "guidelines/seeded/<sha16>.json. If the drawing genuinely embeds no certificate, the "
+            "planning conditions must be supplied out of band."
         )
 
+    pc = conditions[0]
+    found: Dict[str, dict] = {"planning_conditions": pc["fields"]}
+    images_used: List[dict] = [pc["image"]]
+
+    plot_cert = _select_plot_certificate(candidates, pc["fields"].get("plot_no"))
+    if plot_cert is not None:
+        found["plot_certificate"] = plot_cert["fields"]
+        images_used.append(plot_cert["image"])
+
     return _build_rules(found, backend, images_used)
+
+
+def _select_plot_certificate(candidates: List[dict], conditions_plot_no: Optional[object]) -> Optional[dict]:
+    """Pick the plot certificate that belongs to the same plot as the planning conditions.
+
+    The planning-conditions certificate names the subject plot, so it is the tiebreaker: a drawing
+    that embeds several plot certificates (its own plus its neighbours') would otherwise contribute
+    another plot's area, owner and survey number to the report.
+    """
+    plots = [c for c in candidates if c["kind"] == "plot_certificate"]
+    if not plots:
+        return None
+    wanted = str(conditions_plot_no or "").strip()
+    if wanted:
+        for cand in plots:
+            if str(cand["fields"].get("plot_no", "")).strip() == wanted:
+                return cand
+        LOGGER.warning(
+            "No plot certificate matches planning-conditions plot %s (saw %s); "
+            "continuing without plot-certificate enrichment to avoid mixing plots.",
+            wanted, [str(c["fields"].get("plot_no", "?")) for c in plots],
+        )
+        return None
+    return plots[0]
+
+
+_LATIN = re.compile(r"[A-Za-z]")
+
+
+def _prefer_latin(*values: object) -> str:
+    """First value containing Latin letters, else the first non-empty one.
+
+    The two certificates often carry the same field in different scripts (the plot certificate
+    names the zone in Arabic, the planning conditions transliterate it). The PDF renderer uses a
+    Latin-only font and drops Arabic glyphs, so an Arabic-only value would render as a blank row
+    even though a perfectly good transliteration was extracted from the other certificate.
+    """
+    candidates = [str(v).strip() for v in values if v is not None and str(v).strip()]
+    for value in candidates:
+        if _LATIN.search(value):
+            return value
+    return candidates[0] if candidates else ""
 
 
 def _build_rules(found: Dict[str, dict], backend: str, images_used: List[dict]) -> PlanningRules:
@@ -162,7 +218,7 @@ def _build_rules(found: Dict[str, dict], backend: str, images_used: List[dict]) 
     plot = PlotInfo(
         plot_no=pf.get("plot_no") or pc.get("plot_no", ""),
         survey_no=pf.get("survey_no", ""),
-        zone=pf.get("zone") or pc.get("zone", ""),
+        zone=_prefer_latin(pf.get("zone"), pc.get("zone")),
         area_sqm=pf.get("area_sqm"),
         dimensions_m=pf.get("dimensions_m", {}) or {},
         owner=pf.get("owner", ""),

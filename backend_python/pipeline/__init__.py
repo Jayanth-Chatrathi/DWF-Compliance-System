@@ -1,4 +1,4 @@
-"""Pipeline support utilities (determinism/compare tooling; see process_dwf.py for the live orchestrator)."""
+"""Pipeline support utilities (determinism/compare tooling; see process_dwg.py for the live orchestrator)."""
 
 from .models import PipelineConfig, PipelineResult, PipelineStageStatus
 

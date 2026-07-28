@@ -1,6 +1,6 @@
 ---
 tags: [pipeline, extraction, compliance]
-sources: [README.md, SETUP.md, INTEGRATION_GUIDE.md, backend_python/dwg/parser.py, backend_python/process_dwf.py]
+sources: [README.md, SETUP.md, backend_python/dwg/parser.py, backend_python/process_dwg.py, backend_python/dwg/ole_rasters.py, backend_python/design/dwg_reader.py, backend_python/design/annotations.py, backend_python/flow/nodes.py, backend_python/guidelines/extractor.py]
 ---
 
 # Pipeline detail
@@ -12,6 +12,65 @@ sources: [README.md, SETUP.md, INTEGRATION_GUIDE.md, backend_python/dwg/parser.p
 
 See [[architecture]] for the top-level picture. This page covers the extraction/compliance stages in
 more depth.
+
+## 0. The compliance flow (`flow/`) — DWG-only as of 2026-07-28
+
+There are two orchestrators in this repo and they are easy to confuse. `process_dwg.py` (sections
+1-5 below) builds the CAD/knowledge model behind `/upload`. `backend_python/flow/` is a separate,
+smaller LangGraph pipeline that produces the **municipal compliance PDF**, driven by `run_flow.py`.
+The flow was still CloudConvert-based until 2026-07-28; it is now DWG-only:
+
+```
+DWG ─┬─ read_drawing  (dwg/ole_rasters.py → LibreDWG → embedded certificate images)
+     └─ parse_design  (design/dwg_reader.py → Aspose.CAD → DesignModel)
+        → extract_rules (guidelines/ → Gemini vision → PlanningRules)
+        → evaluate      (compliance/plot_engine.py)
+        → report        (report/pdf.py)
+```
+
+`run_flow.py drawing.dwg --backend gemini` writes `extraction.json`, `design.json`, `rules.json`,
+`compliance_report.json/.pdf` and `run_manifest.json` into the job dir.
+
+**Where the certificates come from.** They are *not* `IMAGEDEF` / `CadRasterImage` references (those
+store only an external filename — the image files are not shipped with the DWG) and not
+`PDFUNDERLAY` (same). They are pasted-in OLE objects: each `CadOle2Frame` entity's `binary_data` is
+an OLE compound document whose `CONTENTS` stream is a complete BMP of the scan. The raw DWG cannot
+be byte-scanned for them, because R2004+ compresses the object stream and the compound-document
+magic appears zero times in the file — Aspose decodes the section, which is what makes the payload
+readable. Contrary to the expectation that DWG-embedded certificates would be low-resolution
+previews, they are full-page scans and OCR cleanly.
+
+*Superseded approach, recorded because the reasoning looked sound:* this originally shelled out to
+GNU LibreDWG's `dwgread -O JSON` (streamed line by line, since a 7 MB DWG expands to ~160 MB of
+JSON) on the belief that Aspose exposed no OLE payload bytes. It does. The wrong conclusion came
+from an entity-type census truncated to the top 18 types, which hid the file's 6 `CadOle2Frame`
+entities. Aspose yields pixel-identical images and removed a 59 MB native dependency that had to be
+installed separately on every machine running the backend.
+
+**Two things DWG-only input changed, both non-obvious:**
+
+- *Dimension values live apart from their labels.* AutoCAD renders each dimension into an anonymous
+  `*D####` block holding the arrows and the label text (e.g. an MTEXT reading `SETBACK`), while the
+  measured number is `actual_measurement` on the DIMENSION entity and appears as text nowhere. The
+  old CloudConvert route hid this by exploding dimensions into plain text during DXF conversion.
+  `design/dwg_reader.py` re-pairs them by emitting each measurement as a synthetic annotation owned
+  by its own `*D` block. Without this, every SETBACK callout is found but no distance is.
+- *Only placed geometry counts.* A DWG's block table is full of definitions that are never inserted
+  — the sample defines **4,012** blocks and places **188**. The unreferenced remainder here was
+  three other buildings' floor plans, and reading every definition inflated the report to 32 units /
+  2,616 m² (with an `office` use the plot does not have) instead of the plot's 10 units / 377.38 m².
+  `iter_dwg_annotations` therefore walks only model space, the paper-space layouts, and the INSERT
+  closure from them, with an all-blocks fallback if that yields nothing. Two traps: `CadImage.entities`
+  is **not** model space (it held 100 entities where the `*Model_Space` *block* held 5,357), and
+  paper space lives in `*Paper_Space*` blocks rather than behind the per-entity `layout_tab_name`
+  tag — so both are read from the block table and merged, deduplicated by entity handle.
+- *A DWG embeds the neighbours' certificates too.* The sample drawing carries plot certificates for
+  both 9903 (the subject) and 9966, plus the neighbours' plot labels on the site plan. Taking the
+  first recognized plot certificate mixed another plot's area/owner/survey number into the report,
+  so `guidelines/extractor.py` now collects every certificate and selects the plot certificate whose
+  `plot_no` matches the planning-conditions certificate (declining to enrich rather than guessing if
+  none matches). For the same reason the drawing's own plot-number detection is only a *candidate
+  list*: the certificate is authoritative and `compliance/plot_engine.py` reconciles against it.
 
 ## 1. Ingestion (DWG, no conversion step)
 
@@ -30,9 +89,11 @@ more depth.
   auto-rescaled by the library) — every DWG-sourced job assumes millimeters and emits an explicit
   warning to that effect. See `backend_python/dwg/parser.py`'s module docstring for what was tested.
 - Fallback/legacy path (no longer in the main flow): `backend_python/dxf/` (ezdxf-based DXF
-  parsing/page segmentation) remains in the tree; `backend_python/dwfx/` and `backend_python/
-  extractor/` remain as DWF/DWFx-container introspection fallbacks. `dwf_extractor_cpp/` and
-  `fallback/w2d/` were deleted 2026-07-21 (confirmed dead first) — see [[known-issues-history]].
+  parsing/page segmentation) remains in the tree — `dwg/parser.py` and `dwg/pages.py` reuse its
+  `NormalizedEntity`/`DXFParseResult` types, which are format-agnostic despite the name.
+  `backend_python/dwfx/` and `backend_python/extractor/` were deleted 2026-07-28, and
+  `dwf_extractor_cpp/` and `fallback/w2d/` on 2026-07-21 (each confirmed dead first) — see
+  [[known-issues-history]].
 
 ## 2. Geometry normalization
 
@@ -41,7 +102,7 @@ more depth.
   independent of what produced it.
 - `backend_python/spatial/` builds a spatial index over normalized geometry — `grid` (default, no
   dependencies) or `rtree` (2-10x faster on dense pages, requires the `rtree`/libspatialindex package),
-  selectable via `DWF_SPATIAL_INDEX_BACKEND` (`grid` | `rtree` | `auto`). Grid is the safe default for
+  selectable via `DWG_SPATIAL_INDEX_BACKEND` (`grid` | `rtree` | `auto`). Grid is the safe default for
   determinism comparisons.
 
 ## 3. Relationship / CAD modeling
@@ -59,7 +120,7 @@ more depth.
 **Fixed 2026-07-22 (git `c67c9d9`): multi-hour hang / ~24GB memory crash on full-scale drawings.** Three
 compounding causes, all in `backend_python/cad/knowledge.py`, `spatial.py`, and `topology.py`:
   1. A duplicate whole-drawing relation pass — `cad/knowledge.py`'s normalizer already computed it once
-     silently, and `process_dwf.py` recomputed it again.
+     silently, and `process_dwg.py` recomputed it again.
   2. An unbounded pair/edge dedup cache in `cad/topology.py`, never actually needed outside the
      (unused-in-production) incremental-graph path.
   3. A **1000x unit-scale bug**: DWG geometry from `dwg/parser.py` is assumed millimeters (see the
@@ -67,7 +128,7 @@ compounding causes, all in `backend_python/cad/knowledge.py`, `spatial.py`, and 
      meters — this alone produced ~7,600 candidate neighbors per entity instead of the expected ~277,
      because every NEAR-relation distance threshold was off by 1000x.
   Fix: a bounding-box prefilter for NEAR relations in `cad/spatial.py` (cuts candidates before the
-  expensive distance check), and a `DWF_DWG_ASSUMED_UNIT` env var to override the millimeter default
+  expensive distance check), and a `DWG_ASSUMED_UNIT` env var to override the millimeter default
   for source files known to be authored in a different unit. Verified against the real multi-GB job that
   originally hung/OOM'd (see below for a further 2026-07-27 fix and optimization pass on this same area).
 
@@ -244,7 +305,7 @@ for new work (use the `/process` job API instead).
 
 ## Reproducibility tooling
 
-`process_dwf.py` has its own local `_write_run_manifest()` (writes `run_manifest.json`: per-artifact
+`process_dwg.py` has its own local `_write_run_manifest()` (writes `run_manifest.json`: per-artifact
 SHA256 hashes, runtime settings, entity counts) — this is what's actually live, not
 `pipeline/determinism.py`'s `RunManifest` class. **Correction (2026-07-21):** `pipeline/determinism.py`
 (`RunManifest`, `write_manifest`) and `pipeline/compare.py` are standalone/unused tooling — confirmed

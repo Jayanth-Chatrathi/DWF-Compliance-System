@@ -69,6 +69,14 @@ def _styles() -> Dict[str, ParagraphStyle]:
     }
 
 
+def _length_m(*candidates: Optional[float]) -> str:
+    """Render the first available length in metres, preferring earlier (more authoritative) sources."""
+    for value in candidates:
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value:
+            return f"{value:g} m"
+    return "—"
+
+
 def _rule() -> HRFlowable:
     return HRFlowable(width="100%", thickness=0.8, color=_LINE, spaceBefore=6, spaceAfter=8)
 
@@ -180,7 +188,7 @@ def _footer(canvas, doc):
     canvas.setFont("Helvetica", 7)
     canvas.setFillColor(_MUTED)
     canvas.drawString(16 * mm, 10 * mm,
-                      "Automated analysis by the DWF Compliance System — not an official municipal determination.")
+                      "Automated analysis by the DWG Compliance System — not an official municipal determination.")
     canvas.drawRightString(194 * mm, 10 * mm, f"Page {doc.page}")
     canvas.setStrokeColor(_LINE)
     canvas.line(16 * mm, 13 * mm, 194 * mm, 13 * mm)
@@ -205,7 +213,7 @@ def render_report(
     doc = SimpleDocTemplate(
         str(out_path), pagesize=A4,
         topMargin=18 * mm, bottomMargin=18 * mm, leftMargin=16 * mm, rightMargin=16 * mm,
-        title=f"Design Compliance Report — Plot {plot.plot_no}", author="DWF Compliance System",
+        title=f"Design Compliance Report — Plot {plot.plot_no}", author="DWG Compliance System",
     )
     story: List[Any] = []
     story.append(Paragraph("Design Compliance Report", st["h1"]))
@@ -225,9 +233,11 @@ def render_report(
         ["Plot dimensions", " × ".join(f"{v:g} m" for v in plot.dimensions_m.values()
                                        if isinstance(v, (int, float))) if plot.dimensions_m else "—"],
         ["Owner", _lat(plot.owner)],
-        ["Adjoining road", f"{design.road_width_m:g} m" if design.road_width_m else "—"],
-        ["Commercial corridor", f"{design.commercial_corridor_width_m:g} m" if design.commercial_corridor_width_m else "—"],
-        ["Source drawing", _lat(meta.get("source_file", design.source_dxf))],
+        # The certificate is authoritative for plot facts: a drawing sheet annotates every road it
+        # touches (and its neighbours'), so the drawing's own figure is only a fallback.
+        ["Adjoining road", _length_m(plot.road_width_m, design.road_width_m)],
+        ["Commercial corridor", _length_m(plot.commercial_corridor_width_m, design.commercial_corridor_width_m)],
+        ["Source drawing", _lat(meta.get("source_file", design.source_drawing))],
     ], st, widths=[45 * mm, 133 * mm]))
 
     story.append(Paragraph("2. Compliance findings", st["h2"]))
@@ -275,9 +285,10 @@ def render_report(
     story.append(Spacer(1, 8))
     story.append(_rule())
     story.append(Paragraph(
-        "<b>Method &amp; disclaimer.</b> Rules were extracted from the plot's municipal certificate "
+        "<b>Method &amp; disclaimer.</b> Rules were extracted from the plot's municipal certificate, "
+        "read from the certificate images embedded in the source DWG "
         f"(source: {_lat(src.get('backend', 'cache'))} backend, language {src.get('language', 'ar')}); "
-        "design facts were read from the DXF converted from the source drawing via CloudConvert. "
+        "design facts were read directly from the same DWG's annotations and dimensions. "
         "Findings marked below 70% confidence are annotation-derived and must be verified against the "
         "dimensioned/surveyed drawing. This is an automated engineering aid — <b>not an official "
         "municipal approval or determination</b>.", st["small"]))

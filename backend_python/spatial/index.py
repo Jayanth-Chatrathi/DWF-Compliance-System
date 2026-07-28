@@ -1,6 +1,7 @@
 """Spatial index abstraction with pluggable backend and benchmark stats."""
 
 from __future__ import annotations
+from envvars import getenv
 
 import math
 import os
@@ -33,7 +34,7 @@ class SpatialIndex:
         self._backend = _GridBackend(cell_size=cell_size)
         self._entity_bounds: Dict[str, Bounds] = {}
 
-        requested = str(backend or os.getenv("DWF_SPATIAL_INDEX_BACKEND", "auto")).strip().lower()
+        requested = str(backend or getenv("DWG_SPATIAL_INDEX_BACKEND", "auto")).strip().lower()
         if requested not in {"auto", "grid", "rtree"}:
             requested = "auto"
 
@@ -47,7 +48,7 @@ class SpatialIndex:
             self._backend = _RTreeBackend(rtree_index)
         except Exception:
             if requested == "rtree":
-                raise RuntimeError("DWF_SPATIAL_INDEX_BACKEND=rtree requested but rtree is unavailable")
+                raise RuntimeError("DWG_SPATIAL_INDEX_BACKEND=rtree requested but rtree is unavailable")
             self._backend_name = "grid"
 
     @property

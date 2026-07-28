@@ -1,33 +1,32 @@
-# DWF Compliance Analyzer
+# DWG Compliance Analyzer
 
-End-to-end building-drawing compliance pipeline with a FastAPI backend, React frontend, DWG/DXF
-normalization, spatial analysis, a RAG chat layer, and account-wide persistence.
+End-to-end DWG processing pipeline with a FastAPI backend, React frontend, CAD normalization,
+relation detection, knowledge graph generation, and compliance evaluation.
 
-**For full architecture, current status, and known issues, start with [wiki/index.md](wiki/index.md)**
-— it's the maintained, code-verified knowledge base for this repo. This README is a quick-start
-pointer, not the source of truth.
+Input is a `.dwg` and nothing else — there is no conversion step and no third-party conversion
+service. Aspose.CAD reads the drawing in-process, including the municipal certificates embedded in
+it as OLE objects. There is no native binary to install — everything comes from requirements.txt.
 
-**Core pipeline (DWG-first, via Aspose.CAD):**
+**Core pipeline** (`/upload` → CAD/knowledge model):
 
 ```
-DWG → Aspose.CAD parsing → CAD model → spatial model (walls/rooms/openings)
-    → knowledge model → compliance report → RAG ingestion (chat over the result)
+DWG → Aspose.CAD parsing → page segmentation → geometry normalization →
+relation detection → spatial model → knowledge model → compliance report
 ```
 
-There is also a second, self-contained pipeline under `backend_python/flow/`
-(CloudConvert → ezdxf → Gemini guideline OCR → plot-compliance rules) for DWG/DWF plot-planning
-certificates — independent of the path above, invoked separately via `run_flow.py`. See
-`backend_python/flow/`'s own docs and [wiki/pipeline.md](wiki/pipeline.md) for which one a given
-job actually goes through.
+**Compliance-report flow** (`run_flow.py`, a separate LangGraph pipeline → PDF):
+
+```
+DWG ─┬─ certificate images (embedded OLE)        → planning rules (Gemini vision)
+     └─ design annotations + dimensions (Aspose.CAD) → design model
+     → rule evaluation → PDF report
+```
 
 ## Repository Layout
 
-- `api/` - FastAPI app: routes, auth (Supabase JWT), Postgres persistence (`db.py`)
-- `backend_python/` - Pipeline stages (`dwg/`, `cad/`, `spatial/`, `compliance/`), RAG (`rag/`),
-  determinism tools, and tests
+- `backend_python/` - Core pipeline, CAD processing, determinism tools, tests, and API
 - `frontend/` - React + Vite web UI
-- `db/migrations/` - SQL for the Supabase persistence schema (one-time, run against the shared project)
-- `data/` - Local input/job working area (git-ignored, swept on a TTL once Postgres persistence is configured)
+- `data/` - Local input/job working area (git-ignored)
 - `wiki/` - Synthesized project knowledge base (start here for project context)
 
 ## Quick Start
@@ -36,10 +35,11 @@ See [SETUP.md](SETUP.md) for complete installation and configuration.
 
 ### TL;DR
 
-Backend (installs/updates deps from the root `requirements.txt`, then starts the API + a small FAQ
-page server):
+Backend:
 ```bash
-python run_backend.py
+cd backend_python
+pip install -r requirements.txt
+python -m uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
 Frontend:
@@ -48,19 +48,16 @@ cd frontend
 npm install && npm run dev
 ```
 
-UI available at http://localhost:3000 | API docs at http://localhost:8000/docs | FAQ page at http://localhost:8001
+UI available at http://localhost:3000 | API docs at http://localhost:8000/docs
 
 ## Key Features
 
-- **DWG-native parsing** via Aspose.CAD — no external conversion service required for the main path
-- **Spatial analysis**: wall-network topology, room-polygon detection (`shapely.polygonize`), door/window opening detection
-- **Compliance evaluation**: rule engine against the derived spatial/knowledge model
-- **RAG chat**: ask questions about a processed drawing in plain English (Weaviate + OpenAI), with a
-  history sidebar to reopen past runs' conversations
-- **Account-wide persistence**: compliance reports and chat history survive backend restarts (Supabase
-  Postgres); raw pipeline artifacts are local scratch files with a TTL sweep
-- **Deterministic Runs**: same input produces identical output (tracked via run manifest)
+- **No conversion step**: DWG is read directly; no CloudConvert, no DXF intermediate, no DWF
+- **Deterministic Runs**: Same input produces identical output (tracked via run manifest)
 - **Spatial Acceleration**: Rtree or grid-based indexing for relation detection
+- **Real-time Progress**: Live event streaming with confidence-based ETA
+- **Reproducibility Tools**: Built-in comparison and validation tooling
+- **Knowledge Graphs**: Entity relationships (connected, intersecting, parallel, perpendicular, near, overlaps, contains)
 
 ## Deterministic Processing
 
@@ -76,7 +73,7 @@ The pipeline is **fully deterministic** when run with consistent configuration. 
 cd backend_python
 python -c "
 from pipeline.determinism import RunManifest, write_manifest
-# Process a DWG (via API or CLI), then save manifest with processing metadata
+# Process the DWG (via API or CLI), then save manifest with processing metadata
 manifest = RunManifest(
     run_id='baseline',
     normalized_page_count=12,
@@ -99,15 +96,15 @@ Outputs detailed diff report. Details in [CONTRIBUTING.md](CONTRIBUTING.md#deter
 
 ## Spatial Index Backend
 
-Control which index implementation is used via `DWF_SPATIAL_INDEX_BACKEND`:
+Control which index implementation is used via `DWG_SPATIAL_INDEX_BACKEND`:
 
-- `auto` (default) - Use rtree if available, fall back to grid
-- `grid` - Simple quadtree, no dependencies, stable
+- `grid` (default) - Simple quadtree, no dependencies, stable
 - `rtree` - R-tree via libspatialindex, faster on dense pages (2-10x speedup)
+- `auto` - Use rtree if available, fall back to grid
 
 ```bash
-export DWF_SPATIAL_INDEX_BACKEND=rtree
-python run_backend.py
+export DWG_SPATIAL_INDEX_BACKEND=rtree
+python -m uvicorn api.main:app
 ```
 
 For determinism validation, always use `grid` or specify explicitly in comparison baseline.
@@ -116,37 +113,31 @@ For determinism validation, always use `grid` or specify explicitly in compariso
 
 | Endpoint | Method | Purpose |
 |----------|--------|---------|
-| `/upload` | POST | Upload a DWG and create a job |
-| `/process/{job_id}` | POST | Start processing a job |
+| `/upload` | POST | Upload a `.dwg` drawing (only `.dwg` is accepted) |
+| `/process/{job_id}` | POST | Start processing the job |
 | `/status/{job_id}` | GET | Check job status and ETA |
 | `/events/{job_id}` | GET | Stream processing events (newline-delimited JSON) |
-| `/results/{job_id}` | GET | Get final results and artifacts |
-| `/results/{job_id}/raw/{artifact}` | GET | Download a specific raw artifact (falls back to Postgres for the compliance report once local files are swept) |
-| `/jobs` | GET | List the current user's past jobs (Documents tab) |
-| `/rag/status/{job_id}` | GET | RAG ingestion status for a job |
-| `/chat/{job_id}` | POST | Ask a question about a processed job (auth required) |
-| `/chat/{job_id}/history` | GET | Fetch a job's persisted chat history |
+| `/results/{job_id}` | GET | Get final results, artifacts, and run manifest |
 
-All routes except health/docs require a Supabase-authenticated request. See
-[wiki/pipeline.md](wiki/pipeline.md) section 5 for the full list and request/response shapes, and
-[INTEGRATION_GUIDE.md](INTEGRATION_GUIDE.md) for usage examples.
+There is also a RAG/query layer: `POST /chat/{job_id}`, `POST /query/{job_id}`,
+`GET /rag/status/{job_id}`.
 
 ## Job Artifacts
 
-Each local job directory contains generated artifacts (swept on a TTL — see
-[wiki/architecture.md](wiki/architecture.md) — once `compliance_report.json` is durably persisted to
-Postgres):
+Each local job directory contains generated artifacts:
 
 ```
 data/jobs/{job_id}/
   input.dwg                          # Original input
-  cad_model.json                     # Parsed/classified CAD entities per page
-  building_spatial_model.json        # Wall network, detected rooms, door/window openings
-  building_knowledge_model.json      # Higher-level entity abstractions
-  knowledge_graph.json               # Entity adjacency (RAG lookup only, not chunked)
-  compliance_report.json             # Compliance evaluation results (durably persisted)
+  dxf_semantic.json                  # Parsed entities (name kept as a stable artifact contract)
+  cad_model.json                     # CAD model with pages and relationships
+  entity_registry.json               # Entity ID mapping (deterministic UUIDs)
+  relation_graph.json                # Per-page relation edges
+  spatial_model.json                 # Normalized geometry with spatial index
+  knowledge_model.json               # Higher-level entity abstractions
+  compliance_report.json             # Compliance evaluation results
   processing_report.json             # Timing, benchmarks, error logs
-  rag_status.json                    # RAG ingestion status (not_started/ingesting/ready/failed)
+  run_manifest.json                  # Reproducibility metadata (new)
   status.json                        # Current job status
   events.json                        # Processing event log
 ```
@@ -162,34 +153,19 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for:
 
 ## Environment Configuration
 
-Copy `.env.example` to `.env` in the project root and fill in real values (see that file for full
-comments per variable):
+Create `.env` in project root:
+
+Copy `.env.example` to `.env` and fill it in:
 
 ```env
-# Aspose.CAD (DWG parsing) — optional license, works in eval mode without one
-ASPOSE_CAD_LICENSE_PATH=
-
-# Supabase (auth + account-wide persistence)
-SUPABASE_URL=
-SUPABASE_SERVICE_ROLE_KEY=
-DWF_JOB_TTL_HOURS=24
-
-# RAG (OpenAI + Weaviate Cloud)
-OPENAI_API_KEY=
-WEAVIATE_URL=
-WEAVIATE_API_KEY=
-
-# Pipeline overrides
-DWF_DOMAIN_PROFILE=building
-DWF_SPATIAL_INDEX_BACKEND=auto
-
-# CloudConvert (only needed for the separate backend_python/flow/ pipeline)
-CLOUDCONVERT_API_KEY=
+GOOGLE_API_KEY=              # only for the Gemini guideline backend
+GEMINI_MODEL=gemini-3.1-flash-lite
+DWG_SPATIAL_INDEX_BACKEND=auto
+DWG_NORMALIZE_WORKERS=1
 ```
 
-Also copy `frontend/.env.example` to `frontend/.env` for `VITE_SUPABASE_URL`/`VITE_SUPABASE_ANON_KEY`.
-
-See [SETUP.md](SETUP.md#backend-setup) for details.
+The former `DWF_*` names still work but log a deprecation warning — see
+`backend_python/envvars.py`. See [SETUP.md](SETUP.md#backend-setup) for the full list.
 
 ## Testing
 
@@ -199,24 +175,19 @@ export PYTHONPATH=.
 python -m pytest tests/ -v --tb=short
 ```
 
-164 tests passing as of the last check (2026-07-28) — see [wiki/project-status.md](wiki/project-status.md).
-
-For determinism regression testing:
+One test is skipped by default — the real-DWG integration test in `tests/test_ole_rasters.py`,
+which runs only when `DWG_TEST_SAMPLE` points at an actual drawing:
 
 ```bash
-python -m pytest tests/test_determinism.py -v
+DWG_TEST_SAMPLE=/path/to/drawing.dwg python -m pytest tests/test_ole_rasters.py -q
 ```
 
 ## Troubleshooting
 
-**Slow relation detection?** Install rtree and set `DWF_SPATIAL_INDEX_BACKEND=rtree`
+**Slow relation detection?** Install rtree and set `DWG_SPATIAL_INDEX_BACKEND=rtree`
 
 **Windows file errors?** Retry after a moment; temp file handling has automatic retry with exponential backoff
 
 **Different results on re-run?** Check determinism with the compare tool and verify backend consistency
-
-**Room/door counts look wrong on an old job?** Jobs processed before 2026-07-28 (git `a493cbe`) used a
-room-detection algorithm that undercounted rooms with shared walls — reprocess the job to pick up
-correct data. See [wiki/pipeline.md](wiki/pipeline.md) section 4.
 
 See [SETUP.md](SETUP.md#troubleshooting) for more.

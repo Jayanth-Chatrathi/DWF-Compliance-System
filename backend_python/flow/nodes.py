@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Any, Dict
 
 from compliance.plot_engine import evaluate_plot_compliance
-from conversion import CloudConvertClient
 from design import read_design
+from dwg.ole_rasters import extract_dwg_rasters
 from guidelines import extract_planning_rules
 from report import render_report
 
@@ -23,45 +23,30 @@ def _write_json(path: Path, payload: Dict[str, Any]) -> None:
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-def convert_node(state: FlowState) -> Dict[str, Any]:
-    """DWG/DWF -> DXF (+ raster sidecars) via CloudConvert, cached by input hash.
+def read_drawing_node(state: FlowState) -> Dict[str, Any]:
+    """Pull the municipal certificate images out of the DWG's embedded OLE objects.
 
-    The design comes from `input_path`. Guideline certificates come from `guidelines_input` if
-    given (converted separately), else from the design input's own rasters. A source DWG typically
-    yields no cert rasters (they are low-res OLE previews), so point `guidelines_input` at the
-    plotted DWF for those jobs.
+    This replaces the old CloudConvert conversion step. The design side needs no preparation at
+    all -- `parse_design` reads the DWG in-process via Aspose.CAD -- so the only thing to extract
+    up front is the certificate rasters, which are embedded as OLE objects rather than being part
+    of the vector drawing. See dwg/ole_rasters.py for where they live and why.
     """
-    client = CloudConvertClient()
-    res = client.convert(
-        state["input_path"], output_format="dxf",
-        cache_dir=state["cache_dir"], input_format=state.get("input_format"),
-    )
     job = Path(state["job_dir"])
-    _write_json(job / "conversion.json", res.to_dict())
-    design_rasters = [str(r) for r in res.rasters]
-
-    guidelines_input = state.get("guidelines_input")
-    if guidelines_input and Path(guidelines_input).resolve() != Path(state["input_path"]).resolve():
-        gres = client.convert(guidelines_input, output_format="dxf", cache_dir=state["cache_dir"])
-        guideline_rasters = [str(r) for r in gres.rasters]
-        _write_json(job / "guidelines_conversion.json", gres.to_dict())
-        LOGGER.info("convert: guidelines from %s -> %d rasters", Path(guidelines_input).name, len(guideline_rasters))
-    else:
-        guideline_rasters = design_rasters
-
-    LOGGER.info("convert: design dxf=%s rasters=%d (cache=%s); guideline rasters=%d",
-                res.dxf.name if res.dxf else None, len(design_rasters), res.from_cache, len(guideline_rasters))
-    return {
-        "conversion": res.to_dict(),
-        "dxf_path": str(res.dxf) if res.dxf else "",
-        "rasters": design_rasters,
-        "guideline_rasters": guideline_rasters,
+    rasters = extract_dwg_rasters(state["input_path"], Path(state["cache_dir"]) / "rasters")
+    payload = {
+        "input": Path(state["input_path"]).name,
+        "source": "dwg-embedded-ole",
+        "rasters": [str(r) for r in rasters],
     }
+    _write_json(job / "extraction.json", payload)
+    LOGGER.info("read_drawing: %d certificate raster(s) from %s",
+                len(rasters), Path(state["input_path"]).name)
+    return {"rasters": [str(r) for r in rasters]}
 
 
 def parse_design_node(state: FlowState) -> Dict[str, Any]:
-    """Read the DXF into a DesignModel (floors, units, setbacks, uses)."""
-    design = read_design(state["dxf_path"])
+    """Read the DWG into a DesignModel (floors, units, setbacks, uses) via Aspose.CAD."""
+    design = read_design(state["input_path"])
     _write_json(Path(state["job_dir"]) / "design.json", design.to_dict())
     LOGGER.info("parse_design: plot=%s floors=%s uses=%s", design.plot_no, design.floors_present, design.uses_present)
     return {"design": design, "warnings": list(design.warnings)}
@@ -69,15 +54,14 @@ def parse_design_node(state: FlowState) -> Dict[str, Any]:
 
 def extract_rules_node(state: FlowState) -> Dict[str, Any]:
     """Extract municipal PlanningRules from the certificate rasters."""
-    rasters = state.get("guideline_rasters") or state.get("rasters", [])
     rules = extract_planning_rules(
-        [Path(r) for r in rasters],
+        [Path(r) for r in state.get("rasters", [])],
         backend=state.get("backend", "cache"),
         cache_dir=Path(state["cache_dir"]),
     )
     _write_json(Path(state["job_dir"]) / "rules.json", rules.to_dict())
-    LOGGER.info("extract_rules: use=%s height=%s setback=%s/%s", rules.permitted_use, rules.height_code,
-                rules.setback_side_m, rules.setback_rear_m)
+    LOGGER.info("extract_rules: plot=%s use=%s height=%s setback=%s/%s", rules.plot.plot_no,
+                rules.permitted_use, rules.height_code, rules.setback_side_m, rules.setback_rear_m)
     return {"rules": rules}
 
 
@@ -98,7 +82,7 @@ def report_node(state: FlowState) -> Dict[str, Any]:
               "generated_at": state["report"].generated_at},
     )
     artifacts = {
-        "conversion": str(job / "conversion.json"),
+        "extraction": str(job / "extraction.json"),
         "design": str(job / "design.json"),
         "rules": str(job / "rules.json"),
         "compliance_report_json": str(job / "compliance_report.json"),

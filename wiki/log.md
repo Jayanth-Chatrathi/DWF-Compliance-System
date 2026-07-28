@@ -290,3 +290,249 @@ section 4 (this hardening pass's bullet, appended after the `a493cbe` entry logg
 classification bug — this change surfaces unmatched openings but doesn't fix root-cause window
 misclassification in `cad/classifier.py`). Committed and pushed to `main` directly, no PR, per this
 repo's usual workflow.
+
+## [2026-07-28] ingest | Compliance flow migrated off CloudConvert/DWF to DWG-only
+
+Read `backend_python/flow/*`, `design/dxf_reader.py`, `guidelines/*`, `report/pdf.py`,
+`dwg/parser.py`, `conversion/cloudconvert.py`, and probed a real 7 MB Sharjah submission DWG with
+both GNU LibreDWG 0.14 and aspose-cad 26.6. Resolved a standing contradiction the wiki flagged but
+had not localized: root `CLAUDE.md` said the live architecture was DXF-first via CloudConvert while
+`wiki/index.md` said DWG-first via Aspose. Both were half right — `process_dwf.py` was migrated on
+2026-07-21, but `flow/` (the LangGraph pipeline that renders the compliance PDF) was never touched
+and was still the CloudConvert path. That is now migrated.
+
+What the drawing probe established, since none of it is guessable from the docs:
+- The certificates are **not** reachable via `IMAGEDEF` (external filename only, no pixels shipped)
+  or `PDFUNDERLAY` (same). They are `OLE2FRAME` entities embedding an OLE compound document whose
+  `CONTENTS` stream is a complete BMP. Aspose.CAD exposes no OLE payload bytes, and the raw DWG
+  cannot be byte-scanned for them because R2004+ compresses the object stream — the compound-document
+  magic occurs zero times in the file. Hence LibreDWG's `dwgread -O JSON`, streamed line by line
+  (a 7 MB DWG expands to ~160 MB of JSON, with single `data` fields up to ~7 MB on one line).
+- Contrary to the prior assumption recorded in `flow/nodes.py` and `guidelines/extractor.py`'s error
+  text ("a source .dwg usually carries only low-resolution OLE cert previews"), the embedded
+  certificates are full-page scans and OCR cleanly: Gemini read plot 9903's area, survey no, owner,
+  dimensions, G+M+1, 3.0/3.0 setbacks and the parking condition correctly from them.
+- **Dimension values are stored apart from their labels.** Each dimension renders into an anonymous
+  `*D####` block holding the arrows and an MTEXT label (e.g. `SETBACK`); the number lives on the
+  DIMENSION entity as `actual_measurement` and appears as text nowhere. CloudConvert had hidden this
+  by exploding dimensions into text during DXF conversion, so reading the DWG directly found all 28
+  SETBACK callouts and zero distances. `design/dwg_reader.py` re-pairs them; modal setback 3.0 m
+  (17 of 28) now matches the reference report.
+- **A DWG embeds the neighbours' certificates too** — the sample carries plot certificates for both
+  9903 (subject) and 9966. The old "first plot certificate wins" logic silently mixed 9966's area,
+  owner and survey number into a 9903 report. `guidelines/extractor.py` now selects the plot
+  certificate matching the planning-conditions `plot_no`, and declines to enrich rather than guess
+  if none matches. Same reason the drawing's own plot-number detection is only a candidate list:
+  neighbours are labelled `PLOT 9901`/`PLOT 9902` more often than the subject plot is labelled, so
+  frequency cannot elect the subject — the certificate is authoritative and `plot_engine.py`
+  reconciles against the list.
+
+Changes: added `dwg/ole_rasters.py`, `design/dwg_reader.py`, `design/annotations.py` (pure analysis
+split out of the deleted `design/dxf_reader.py`); rewrote `flow/nodes.py`/`graph.py`/`state.py`
+(`convert` → `read_drawing`, DWG-only, `.dwg` enforced); deleted `backend_python/conversion/`;
+renamed `DesignModel.source_dxf` → `source_drawing`; `report/pdf.py` now credits the DWG in its
+method note, prefers the certificate over the drawing for road/corridor widths (a sheet annotates
+every road it touches — the drawing's own figure gave 60.96 m where the certificate says 30 m), and
+says "DWG Compliance System". Two `guidelines/gemini.py` prompt fixes, each verified against the
+real certificates: plot_no/survey_no were being transposed once road extraction was requested, and
+`zone` came back in Arabic (which the Latin-only PDF font drops to an empty row) — now explicitly
+transliterated, giving "Muzeira'a / Al Rahmaniya" as in the reference report.
+
+Verified end to end on the sample DWG with `--backend gemini`: verdict CONDITIONAL, 4 passed /
+0 failed / 2 to verify / 1 n/a, identical to the reference report produced by the old DWF pipeline,
+with plot facts (9903, 86/7971, 645 m², 30 × 21.5 m, owner, 30 m road) matching exactly. Suite went
+160 → 187 passed / 1 skipped (`test_ole_rasters.py`, `test_design_annotations.py`,
+`test_guideline_extractor.py`; the skip is a real-DWG integration test gated on `DWG_TEST_SAMPLE`).
+
+Not done, flagged rather than actioned: `dwfx/` and `extractor/` (the DWF/DWFx readers) are now
+unreachable — only their own tests and `examples/*_dwf.py` import them, and no input path produces a
+DWF. Left in place; deleting them is the maintainer's call. Also note the flow now reads the whole
+drawing set rather than one plotted sheet, so unit/area totals cover every sheet in the DWG
+(2616 m² over 32 units vs the reference's 377 m² over 10) — the verdict is unaffected but scoping
+the design read to the subject plot's layouts via `dwg/pages.py` is a possible follow-up.
+
+## [2026-07-28] lint | Scope design read to placed geometry; delete dead DWF/W2D-era code
+
+Two follow-ups to the same day's DWG migration ingest.
+
+**Accuracy — the design read now covers only geometry actually placed in the drawing.** The
+migration entry above flagged that the flow read the whole drawing set (32 units / 2,616 m² against
+the reference report's 10 units / 377.38 m²) and guessed page segmentation might be the fix. It was
+not a paging problem. Probing the sample DWG showed it defines **4,012** blocks but places only
+**188**; the unreferenced remainder is three other buildings' floor plans left in the block table.
+`design/dwg_reader.py` now walks model space, the `*Paper_Space*` layouts, and the INSERT closure
+from them, instead of iterating every block definition. Two Aspose traps found on the way:
+`CadImage.entities` is *not* model space (100 entities vs the `*Model_Space` block's 5,357), and
+paper space is exposed as `*Paper_Space*` blocks rather than through the per-entity
+`layout_tab_name` tag that `dwg/parser.py`'s docstring describes; both roots are merged and
+deduplicated by entity handle. An all-blocks fallback (with a warning) keeps an unusual drawing from
+silently producing an empty design.
+
+Result now matches the reference report exactly where it previously did not: 10 units, total
+labelled area **377.38 m²** (byte-identical), uses `commercial, residential, studio` (the spurious
+`office` came entirely from unplaced blocks), modal setback 3.0 m, and road width **30 m** read
+correctly from the drawing itself rather than picking 60.96 m off an unplaced sheet. Verdict is
+unchanged (CONDITIONAL, 4/0/2/1) but the "As designed" land-use cell and the whole supporting-evidence
+table are now right. Added `tests/test_dwg_reader_scope.py` (10 tests over the traversal rules with
+Aspose stubbed: orphan exclusion, transitive INSERT closure, paper-space roots, handle dedup,
+repeat-insert and self-reference termination, dimension pairing, fallback).
+
+**Cleanup — deleted, after confirming zero live imports for each:** `backend_python/dwfx/` and
+`backend_python/extractor/` (the DWF/DWFx readers, unreachable since input became DWG-only) with
+`tests/test_dwfx.py`, `test_extractor.py`, `test_inspection.py` and `backend_python/examples/`;
+the W2D-era ad-hoc scripts that all read the `output/` directory deleted back on 2026-07-21
+(`analyze_data.py`, `verify_enrichment.py`, `generate_svg.py`, `generate_index.py`,
+`generate_all_svgs.py`) and `cad/integration.py` (Phase 14.5 `context_w2d.json` enrichment);
+and `INTEGRATION_GUIDE.md`, whose entire content was code samples for the now-deleted `extractor`
+package. Dropped `cloudconvertapi.txt` and the `dwf_extractor_cpp/` entries from `.gitignore`.
+
+Rewrote root `README.md` and `SETUP.md` for the DWG-only architecture — they had still described
+`DWF → CloudConvert → DXF` and told users to set `CLOUDCONVERT_API_KEY`. Both now document the
+LibreDWG prerequisite, the `.dwg`-only upload, the `run_flow.py` compliance flow, and the real env
+vars; note the `DWF_`-prefixed variable names (`DWF_SPATIAL_INDEX_BACKEND`, `DWF_NORMALIZE_WORKERS`,
+`DWF_DWG_ASSUMED_UNIT`) are kept as-is since they are actual code identifiers. Correspondingly
+corrected root `CLAUDE.md`, which had listed the root guides as unmaintained "raw historical
+sources" — `docs/archived/` was that, and it is gone; the root guides are user-facing and are now
+maintained.
+
+Suite: 159 passed / 1 skipped (was 187/1 — the delta is the 38 tests removed with the DWF packages,
+minus the 10 new scope tests). The skip remains the `DWG_TEST_SAMPLE`-gated real-DWG test, which
+passes when supplied.
+
+Not done: `process_dwf.py` still has its DWF-era filename (it runs the DWG pipeline; `api/routes.py`,
+`pipeline/__init__.py` and `geometry/normalizer.py` reference it by name). Renaming it is a
+mechanical but cross-cutting change and was left alone deliberately.
+
+## [2026-07-28] lint | Rename DWF_* settings to DWG_*; rename process_dwf.py to process_dwg.py
+
+The two DWF-era names the earlier entries deliberately left alone.
+
+**Settings renamed `DWF_*` -> `DWG_*`.** Six variables: `DWG_SPATIAL_INDEX_BACKEND`,
+`DWG_NORMALIZE_WORKERS`, `DWG_JOB_TTL_HOURS`, `DWG_DOMAIN_PROFILE`, `DWG_DOTENV_OVERRIDE`, and
+`DWG_ASSUMED_UNIT` — the last dropping the doubled prefix of `DWF_DWG_ASSUMED_UNIT`. Rather than a
+bare rename, added `backend_python/envvars.py` with a `getenv()` that falls back to the former name
+and warns once per variable. The fallback is not politeness: a silently-ignored
+`DWF_DWG_ASSUMED_UNIT` reverts geometry to the default millimetre assumption, which is precisely the
+1000x unit-scale bug behind the multi-hour hang / ~24GB crash recorded above — a setting that stops
+applying without saying so is worse than one that fails loudly. All eight read sites now go through
+it (`api/main.py`, `api/routes.py` x2, `dwg/parser.py`, `geometry/normalizer.py`,
+`process_dwg.py` x2, `spatial/index.py`); `tests/test_envvars.py` includes a guard test that walks
+`backend_python/` and `api/` and fails if any non-test module mentions a legacy name directly, so a
+call site cannot quietly revert to `os.getenv`.
+
+**`process_dwf.py` -> `process_dwg.py`** (via `git mv`, history preserved). It has run the DWG
+pipeline since 2026-07-21 and its function was already `process_dwg()`. Updated the importers
+(`api/routes.py`, `tests/test_process_dwg.py`) and the prose references in `pipeline/__init__.py`
+and `geometry/normalizer.py`. Also retitled the FastAPI app "DWG Compliance Extraction API".
+
+Verified the API actually imports rather than assuming it: installed the missing `fastapi`, `PyJWT`
+and `supabase` deps and imported `api.main` end to end — app builds, router registers, and
+`DEFAULT_DOMAIN_PROFILE` / `_JOB_TTL_HOURS` resolve through the new helper. Suite 159 -> **169
+passed / 1 skipped**, and `run_flow.py` still produces the same report on the sample DWG.
+
+Docs: renamed the variables across `.env.example`, `README.md`, `SETUP.md`, `CONTRIBUTING.md`,
+`flow/README.md`, `wiki/architecture.md` and `wiki/pipeline.md` (historical log entries keep their
+original names). Corrected two claims left stale by the previous entry: `flow/README.md` still
+listed "the design read covers every sheet in the DWG" as a limitation (fixed by the placed-geometry
+scoping), and `wiki/pipeline.md` §1 still described `dwfx/` and `extractor/` as available fallbacks
+after they were deleted. Reconciled the test-count figures in `CLAUDE.md`, `wiki/index.md` and
+`wiki/architecture.md`, and dropped `CLAUDE.md`'s reference to `tests/test_cloudconvert.py`, which
+has not existed since 2026-07-21.
+
+## [2026-07-28] lint | Compliance report was never reaching the app; wired the flow into /upload
+
+Traced the actual `/upload` -> extract -> persist -> UI path end to end, prompted by the question
+"is this happening in the real program?". Steps 1-2 worked; step 3 did not exist.
+
+**What was verified by running it, not reading it.** Reproduced `_run_pipeline`'s exact call on a
+real 7 MB submission DWG: `process_dwg(..., skip_compliance=True)` finishes in **8.8s**,
+`conversion_status=completed`, no errors, 15 artifacts (2 MB `dxf_semantic.json`, 2 MB
+`cad_model.json`, 42 MB `relation_graph.json`, spatial/knowledge models). And
+`compliance_report.json exists: False`.
+
+**The break.** `api/routes.py` hardcoded `skip_compliance=True` with a note that "an agentic AI step
+will replace it", and the LangGraph flow was never referenced from `api/` or `frontend/` at all —
+it was CLI-only. So: no `compliance_report.json` -> `_persist_job_to_db` stored
+`compliance_report=null` -> `/jobs` returned `has_compliance_report: false` -> `ScanList.jsx`'s
+`clickable = status === "completed" && scan.has_compliance_report` left **every** completed scan
+disabled, making `ScanDetail` (the Compliance Report view) permanently unreachable. Worth noting for
+anyone reading the old docs: the Dashboard *did* work (EntitySummary/DownloadableFiles off
+`/results`); it was only the Documents/scans page that was dead.
+
+Also worth recording: the extraction JSON is **not** "ingested into the database" in any sense —
+`dwf_jobs` holds only `job_id, user_id, filename, status, created_at, compliance_report`. Artifacts
+live on the filesystem under `data/jobs/{job_id}/` and RAG chunks go to Weaviate. With
+`compliance_report` always null, the 24h TTL sweep was deleting jobs whose durable record contained
+no analysis whatsoever. (Left alone at the user's direction — wiring the report largely resolves the
+premise, since the sweep now has something real to have captured.)
+
+**Fix.** Added `api/routes.py::_run_compliance_flow`, called from `_run_pipeline` after extraction
+and before `_collect_extracted_info` so aggregation and the DB upsert both see the report.
+`process_dwg` keeps `skip_compliance=True` — its engine checks interior egress, a different question
+from the municipal plot conditions. Three things the wiring had to get right:
+
+- **Manifest collision.** Both orchestrators write `run_manifest.json`, and the Data Viewer expects
+  `process_dwg`'s. The flow therefore runs in `data/jobs/{job_id}/compliance/` and only
+  `compliance_report.json` / `.pdf` are copied up. Verified after a real run that the surviving
+  manifest is still `process_dwg`'s (`conversion_status`/`entity_counts`/`normalized_pages` keys).
+- **Non-fatal.** The flow needs `dwgread`, a Gemini key, and a drawing that actually embeds its
+  certificates — none of which extraction needs. A failure logs a warning event and leaves the job
+  `completed` without a report, rather than throwing away a good extraction (same treatment RAG
+  ingestion gets). `DWG_COMPLIANCE_FLOW=0` disables it; `DWG_GUIDELINE_BACKEND` selects the OCR
+  backend (default `gemini`).
+- **PDF was unservable.** `results_raw` hardcoded `media_type="application/json"`, which would have
+  delivered the PDF as an unopenable file. Added `_ARTIFACT_MEDIA_TYPES` (per-suffix) and a
+  `compliance_report_pdf` artifact, plus a "Download PDF" button in `ScanDetail.jsx` fetched through
+  the authenticated client (a plain link carries no bearer token).
+
+**Verified end to end after the change**, on the real DWG through `_run_pipeline`: status
+`completed`; events show "Compliance report generated: CONDITIONAL"; both report files present;
+`process_dwg`'s manifest intact; `/jobs` now returns `has_compliance_report: true` so the scan is
+clickable; the mocked `upsert_job` payload carries the full report (summary + 7 evaluations);
+`extracted_info.json` lists it with an empty `missing_files`. RAG ingestion failed in this
+environment only because `openai` is not installed — non-fatal, as designed.
+
+Added `tests/test_api_compliance_flow.py` (7 tests: artifacts land where the DB/UI look, manifest not
+clobbered, failure is non-fatal and *reported* rather than silent, env kill-switch, verdict surfaced
+as an event, both artifacts exposed, PDF not served as JSON). Skipped automatically when the API's
+own deps are absent, since `backend_python/`'s suite otherwise has no reason to import `api/`.
+Suite 169 -> **176 passed / 1 skipped**.
+
+## [2026-07-28] lint | Dropped the LibreDWG dependency; certificates come from Aspose.CAD
+
+`dwg/ole_rasters.py` no longer shells out to GNU LibreDWG's `dwgread`. The certificate payloads are
+available directly as **`CadOle2Frame.binary_data`** in Aspose.CAD, which the earlier entry above
+asserted was impossible.
+
+That assertion was wrong, and worth recording how: the conclusion came from an entity-type census
+printed with `Counter.most_common(18)`. The sample DWG has 26 distinct entity types and only 6
+`CadOle2Frame` entities, so they fell outside the truncation and the type looked absent. Aspose had
+been parsing them the whole time. The reasoning about DWG compression was correct and still holds
+(the compound-document magic appears zero times in the raw file) — it just argued for the wrong
+conclusion, since Aspose decodes the section itself.
+
+Verified equivalence before switching: the Aspose path yields **5 images, pixel-identical** to the
+LibreDWG output (same dimensions and same SHA-256 over the decoded RGB buffers — 415x570, 527x758,
+603x863, 1111x768, 1135x309), and skips the same single non-picture OLE object (an embedded Excel
+sheet, which stores a `Package` stream instead of `CONTENTS`). The OLE→image half of the module
+(`_image_from_ole`) is unchanged; only the payload source changed.
+
+Why it matters beyond tidiness: LibreDWG was a 59 MB native binary (31 MB of it a single DLL) that
+had to be installed and pointed at with `DWG_LIBREDWG_DIR` on **every machine running the backend** —
+a deployment step no amount of `pip install` covered, and one that would have had to be solved again
+for any Linux host. `aspose-cad` is already in requirements.txt. Every trace of the dependency is
+gone: `DWG_LIBREDWG_DIR` / `DWG_LIBREDWG_DWGREAD` removed from `.env.example`, the prerequisite and
+troubleshooting sections dropped from `SETUP.md` and `README.md`, and the notes in `requirements.txt`,
+`flow/README.md`, `flow/nodes.py`, `run_flow.py`, `api/routes.py`, `CLAUDE.md` and
+`wiki/architecture.md` corrected. Raster filenames are now keyed by the DWG's own entity handle
+(`ole6CDEAD`) rather than LibreDWG's JSON index.
+
+This also removed the only reason the extraction step was slow: no more spawning a subprocess that
+expands a 7 MB DWG into ~160 MB of JSON just to reach 6 entities.
+
+Verified end to end with `DWG_LIBREDWG_DIR`, `LIBREDWG_DIR` and `DWG_LIBREDWG_DWGREAD` all unset and
+`dwgread` absent from PATH: `_run_pipeline` completes, "Compliance report generated: CONDITIONAL",
+both report files written, `/jobs` reports the scan as clickable, and the PDF still carries plot
+9903's correct facts (645 m², 30 x 21.5 m, survey 86/7971, 30 m road, zone Muzeira'a / Al Rahmaniya).
+Suite 176 -> **174 passed / 1 skipped** (the two removed tests covered `find_dwgread`'s resolution
+order, which no longer exists); the real-DWG integration test passes with no env vars set at all.

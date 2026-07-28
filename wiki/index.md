@@ -7,7 +7,28 @@ sources: []
 
 Synthesized project knowledge base for DWF-Compliance-System. Start here each session.
 
-**Latest, as of 2026-07-28 (git `a493cbe`, merged to `main`): room detection was undercounting
+**Latest, as of 2026-07-28: the last CloudConvert dependency is gone — the system is DWG-only end
+to end.** The 2026-07-21 rewrite below converted the `/upload` orchestrator (`process_dwg.py`) to
+Aspose.CAD but left the **compliance flow** (`backend_python/flow/`, the LangGraph pipeline behind
+`run_flow.py` that renders the PDF report) still calling CloudConvert to make a DXF and to emit the
+certificate rasters — the root `CLAUDE.md` and `wiki/index.md` contradicted each other on this
+point, and the code showed the flow was the one still converting. It now reads everything from the
+one DWG: design annotations *and dimensions* via Aspose (`design/dwg_reader.py`), municipal
+certificates out of the drawing's embedded OLE objects (`dwg/ole_rasters.py`, reading
+`CadOle2Frame.binary_data` — no native binary needed), OCR via Gemini `gemini-3.1-flash-lite`. `backend_python/conversion/` and `design/dxf_reader.py` are
+deleted, as are the now-unreachable `dwfx/` and `extractor/` DWF readers and the W2D-era ad-hoc
+scripts. Suite is **174 passed / 1 skipped**. See [[pipeline]] §0 for the three non-obvious things
+DWG-only input changed (dimension measurements are stored apart from their labels; only *placed*
+geometry counts, since the sample defines 4,012 blocks but places 188; and a DWG embeds the
+neighbouring plots' certificates too) and [[architecture]]'s top note for the component picture.
+Settings were also renamed `DWF_*` -> `DWG_*`; `backend_python/envvars.getenv` keeps the old names
+working with a deprecation warning, and `process_dwf.py` was renamed `process_dwg.py`. The flow is
+now **wired into `/upload`** (it was CLI-only, so the app produced no report at all — see the
+2026-07-28 `lint | Compliance report was never reaching the app` entry in `wiki/log.md`). This
+supersedes the "DWG-first via Aspose.CAD, no CloudConvert/DXF conversion step" claim two banners
+down — that was only ever true for `process_dwg.py`, not the compliance flow, until now.
+
+**Also as of 2026-07-28 (git `a493cbe`, merged to `main`): room detection was undercounting
 rooms by ~7x, and the RAG chat inherited the error.** GitHub issue #5 (filed by a teammate, Nav
 Yadav) reported that on a real job with 175 classified ROOM entities and 963 classified DOOR
 entities, the chat assistant reported only 26 rooms, and manually summed doors from the 7 rooms it
@@ -31,7 +52,7 @@ room data and are not auto-regenerated — any room-count-dependent number from 
 should be treated as stale until that job is reprocessed.** See [[pipeline]] section 4 and
 [[project-status]] for detail.
 
-**As of 2026-07-28 (branch `feature/account-persistence`, merged to `main`):** two
+**Also as of 2026-07-28 (branch `feature/account-persistence`, merged to `main`):** two
 things landed this session, both on top of the DWG/Aspose pipeline described below (untouched by
 either): (1) **account-wide Postgres persistence** — a `dwf_jobs`/`dwf_chat_messages` schema in the
 team's shared Supabase project plus `api/db.py`, so compliance reports and chat history survive backend
@@ -66,9 +87,9 @@ available to test a real login). See [[pipeline]] section 3 and [[project-status
 
 **Third-generation pipeline as of 2026-07-21 (git commit `f56a4b4`): DWG-first via Aspose.CAD for
 Python, no CloudConvert/DXF conversion step.** Input is `.dwg` only now (not DWF/DWFx). Root docs
-(`README.md`, `SETUP.md`, `CONTRIBUTING.md`) were **not** updated for this rewrite and still describe
-the old CloudConvert/DXF architecture — do not treat them as current; `wiki/architecture.md` and
-`wiki/pipeline.md` are the accurate source. `backend_python/conversion/` (CloudConvert client) and
+(`README.md`, `SETUP.md`, `CONTRIBUTING.md`) were not updated for *this* rewrite and described the
+old CloudConvert/DXF architecture until 2026-07-28, when they were rewritten — they are accurate
+again now. `backend_python/conversion/` (CloudConvert client) and
 `backend_python/pipeline/processor.py` were deleted as dead code in the same commit, along with their
 tests — the suite is now **160 passed / 0 failed** (the 2 CloudConvert-mock failures went away with the
 tests, not a fix). See [[architecture]] and [[pipeline]] for the full DWG-first picture, and
@@ -81,11 +102,11 @@ not a code package; a full RAG/query subsystem (`backend_python/rag/`, `backend_
 `/query` `/rag/status` endpoints) exists and was previously undocumented; `fallback/w2d/` is confirmed
 dead (and has since been deleted); frontend was redesigned. See each page's top note for detail.
 
-- [[architecture]] — What the system does end to end (DWF/DWFx → DXF → CAD model → compliance report),
-  major components (`api/`, `backend_python/*` subpackages, `frontend/`), and the repo layout.
-- [[pipeline]] — Deeper detail on each pipeline stage: conversion, DXF parsing/normalization, relation
-  detection, CAD/knowledge modeling, compliance evaluation, the job/API lifecycle, and determinism
-  tooling.
+- [[architecture]] — What the system does end to end (DWG → CAD model → compliance report), major
+  components (`api/`, `backend_python/*` subpackages, `frontend/`), and the repo layout.
+- [[pipeline]] — Deeper detail on each stage: §0 the compliance-PDF flow (`flow/`), then DWG
+  ingestion, normalization, relation detection, CAD/knowledge modeling, compliance evaluation, the
+  job/API lifecycle, and determinism tooling.
 - [[known-issues-history]] — Consolidated timeline of the old W2D binary-parser era: what broke (94%
   UNKNOWN entities, garbage coordinates from brute-force decoding), what was "fixed" (5 coordinated
   fixes), and where docs overstated completion vs. what was actually validated, ending in the 2026-07-13
@@ -96,12 +117,10 @@ dead (and has since been deleted); frontend was redesigned. See each page's top 
 
 ## Raw sources (ingested, then deleted 2026-07-21)
 
-Root guides (still live in the repo, not deleted — kept as user-facing docs):
+Root guides (live, user-facing, and maintained — rewritten 2026-07-28 for the DWG-only architecture):
 - `README.md` — project overview, quick start, API endpoints, job artifacts, determinism/spatial-index
   config.
 - `SETUP.md` — install/config instructions for backend + frontend, deterministic testing commands.
-- `INTEGRATION_GUIDE.md` — code examples for integrating the (now-fallback) `extractor` package into
-  Flask/FastAPI routes, LangGraph, DB storage, batch processing.
 - `CONTRIBUTING.md` — dev workflow, determinism-validation requirement for relation-engine PRs (skimmed,
   not a full ingest target but referenced for the determinism/testing convention).
 

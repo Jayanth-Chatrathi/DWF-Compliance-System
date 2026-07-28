@@ -1,10 +1,22 @@
 ---
 tags: [architecture, overview, pipeline]
-sources: [README.md, SETUP.md, INTEGRATION_GUIDE.md, docs/archived/PROJECT_MIGRATION_REPORT.md (deleted 2026-07-21, see index), docs/archived/MIGRATION_CLEANUP_REPORT.md (deleted), docs/archived/DWFX_CONTAINER_READER.md (deleted), docs/archived/EXTRACTION_INTELLIGENCE_IMPLEMENTATION.md (deleted), docs/archived/SYSTEM_FEATURES.md (deleted), backend_python/dwg/parser.py]
+sources: [README.md, SETUP.md, INTEGRATION_GUIDE.md, docs/archived/PROJECT_MIGRATION_REPORT.md (deleted 2026-07-21, see index), docs/archived/MIGRATION_CLEANUP_REPORT.md (deleted), docs/archived/DWFX_CONTAINER_READER.md (deleted), docs/archived/EXTRACTION_INTELLIGENCE_IMPLEMENTATION.md (deleted), docs/archived/SYSTEM_FEATURES.md (deleted), backend_python/dwg/parser.py, backend_python/dwg/ole_rasters.py, backend_python/flow/graph.py, backend_python/design/dwg_reader.py]
 ---
 
 # Architecture
 
+> **DWG-only everywhere as of 2026-07-28.** The *compliance flow* (`backend_python/flow/`, the
+> LangGraph pipeline behind `run_flow.py` that produces the PDF report) was the last CloudConvert
+> holdout — the notes below described only the `process_dwg.py` orchestrator. It now reads both
+> halves of its input from the one DWG: the design via Aspose.CAD (`design/dwg_reader.py`) and the
+> municipal certificates via `dwg/ole_rasters.py`, which lifts them out of the drawing's
+> `CadOle2Frame` entities. Both halves go through Aspose.CAD — there is no native binary to
+> provision (a LibreDWG dependency was tried first and removed the same day; see `wiki/log.md`). `backend_python/conversion/` (CloudConvert client) and
+> `design/dxf_reader.py` are **deleted**; there is no DWF input path and no conversion step left
+> anywhere in the system. See [[pipeline]] §0 for the flow and its two DWG-specific gotchas
+> (dimension values live apart from their labels; a DWG embeds the neighbouring plots' certificates
+> too).
+>
 > **Third-generation pipeline as of 2026-07-21: DWG-first via Aspose.CAD for Python (local), no
 > DXF/CloudConvert step.** Input is DWG only now (not DWF/DWFx). `backend_python/dwg/parser.py`
 > (`AsposeDwgParser`) reads DWG directly in-process and produces the same normalized-entity contract
@@ -30,7 +42,7 @@ sources: [README.md, SETUP.md, INTEGRATION_GUIDE.md, docs/archived/PROJECT_MIGRA
 
 ## What the system does
 
-DWF Compliance System takes AutoCAD DWG drawing files, turns them into structured CAD/geometry data,
+The system takes AutoCAD DWG drawing files, turns them into structured CAD/geometry data,
 and evaluates that data against compliance rules. There is a FastAPI backend (`api/`, `backend_python/`)
 and a React + Vite frontend (`frontend/`).
 
@@ -55,24 +67,37 @@ second-generation pipelines it replaced and why.
   back to filesystem-only) when `SUPABASE_SERVICE_ROLE_KEY` isn't set. See "Account-wide persistence"
   below and [[pipeline]] section 5.
 - `backend_python/` — core pipeline and libraries:
-  - `process_dwf.py` — the live orchestrator (function `process_dwg()`; filename kept as-is to avoid
-    a wider rename, but it now runs the DWG pipeline, not DWF).
-  - `dwg/` — **new (2026-07-21), primary ingestion path.** `parser.py` (`AsposeDwgParser`, matches the
+  - `process_dwg.py` — the live orchestrator (function `process_dwg()`; renamed from
+    `process_dwf.py` on 2026-07-28).
+  - `envvars.py` — settings access. All `DWF_*` variables were renamed `DWG_*` on 2026-07-28
+    (`DWF_DWG_ASSUMED_UNIT` -> `DWG_ASSUMED_UNIT`); `getenv()` falls back to the old name with a
+    deprecation warning so existing `.env` files keep working. Use it instead of `os.getenv` for
+    project settings.
+  - `dwg/` — **primary ingestion path.** `parser.py` (`AsposeDwgParser`, matches the
     `dxf.parser.DXFParser` protocol) and `pages.py` (`segment_dwg_pages`, groups already-parsed
     entities by Aspose's per-entity layout tag instead of re-reading the file like `dxf/pages.py` did).
+    `ole_rasters.py` (2026-07-28) extracts the embedded municipal certificate images from
+    `CadOle2Frame.binary_data`; see [[pipeline]] §0 for where they live and why a raw byte scan
+    of the file does not work.
+  - `flow/` — the LangGraph **compliance-report** pipeline (`graph.py`, `nodes.py`, `state.py`),
+    driven by `run_flow.py` and, since 2026-07-28, by `api/routes.py::_run_compliance_flow` on every
+    upload. Separate from `process_dwg.py`; DWG-only. Supporting packages:
+    `design/` (DWG → `DesignModel`: `dwg_reader.py` reads annotations + dimensions via Aspose,
+    `annotations.py` holds the pure text analysis), `guidelines/` (certificate images → `PlanningRules`
+    via `gemini.py`, model `gemini-3.1-flash-lite`), `compliance/plot_engine.py`, `report/pdf.py`.
   - `dxf/` — ezdxf-based DXF parsing/entity models (`entities.py`, `layers.py`, `blocks.py`,
     `parser.py`, `pages.py`, `geometry.py`). `dwg/parser.py` reuses `entities.py`/`layers.py`/
     `blocks.py`/`parser.py`'s `DXFParseResult`/`DXFParser` types (format-agnostic despite the "DXF"
     name). `dxf/parser.py`'s `EzdxfParser` and `dxf/pages.py` are no longer called by the live
     orchestrator but remain in the tree as a secondary/legacy path.
   - `pipeline/` — `determinism.py` (`RunManifest`) and `compare.py` are standalone tooling, not
-    actually wired into `process_dwf.py` (which has its own local `_write_run_manifest`); confirmed
+    actually wired into `process_dwg.py` (which has its own local `_write_run_manifest`); confirmed
     zero live imports of either. `pipeline/processor.py` (`PipelineProcessor`, a CloudConvert-based
     orchestrator scaffold, also zero live imports) was **deleted 2026-07-21** along with
     `backend_python/conversion/` (the CloudConvert client it depended on) once the DWG rewrite made
     both fully unreachable.
   - `geometry/`, `spatial/` — normalization and spatial indexing (grid or rtree backend, see
-    `DWF_SPATIAL_INDEX_BACKEND`). Unchanged by the DWG rewrite — both operate on the same normalized
+    `DWG_SPATIAL_INDEX_BACKEND`). Unchanged by the DWG rewrite — both operate on the same normalized
     JSON schema regardless of source format.
   - `relations/` — relation detection between entities (connected, intersecting, parallel,
     perpendicular, near, overlaps, contains).
@@ -84,14 +109,16 @@ second-generation pipelines it replaced and why.
     `POST /query/{job_id}`, `GET /rag/status/{job_id}` in `api/routes.py` (git commit `ee0da9c`).
   - `cad/` — CAD domain model, classifiers (entity type, layer-name fallback classifier), evidence/
     provenance/topology.
-  - `dwfx/` — lightweight, dependency-free DWFx (ZIP container) discovery reader. Fallback-only, not
-    part of the primary pipeline (which no longer touches DWF/DWFx at all).
-  - `extractor/` — legacy DWF/DWFx ZIP+XML+manifest+relationship parser (`DWFExtractor`). Also
-    fallback-only, offline diagnostics/introspection.
+  - `dwfx/` and `extractor/` (the DWF/DWFx readers) were **deleted 2026-07-28** together with
+    `examples/`, their three test modules, the W2D-era ad-hoc scripts that read the long-deleted
+    `output/` directory, and `cad/integration.py` — all confirmed to have zero live imports.
   - `fallback/w2d/` (the old W2D binary reverse-engineering package) was **deleted 2026-07-21**
     (confirmed zero live imports beforehand) — see [[known-issues-history]].
-  - `tests/` — pytest suite, 160 passing as of 2026-07-21 (includes new `test_dwg_parser.py` and
-    `test_process_dwg.py`; the CloudConvert-mock tests were deleted along with `conversion/`).
+  - `tests/` — pytest suite, **174 passing + 1 skipped as of 2026-07-28** (the skip is
+    `test_ole_rasters.py`'s real-DWG integration test, which runs only when `DWG_TEST_SAMPLE` points
+    at a drawing). 2026-07-28 added `test_ole_rasters.py`, `test_design_annotations.py`,
+    `test_guideline_extractor.py` and `test_dwg_reader_scope.py`, and removed the DWF readers' tests
+    along with their packages.
 - `frontend/` — React + Vite UI, talks to the API (`NEXT_PUBLIC_API_BASE_URL`). Upload dropzone now
   accepts `.dwg` (was `.dwf`). Single root component `App.jsx` owns all page state (no router);
   `components/` holds `FileUpload.jsx`, `ProcessingStatus.jsx`, `EntitySummary.jsx`,
@@ -109,7 +136,7 @@ second-generation pipelines it replaced and why.
 ## Job artifacts
 
 Each `data/jobs/{job_id}/` contains: `input.dwg`, `dxf_semantic.json` (kept as a stable artifact name
-even though the source is now DWG, not DXF — see `process_dwf.py`'s module docstring), `cad_model.json`,
+even though the source is now DWG, not DXF — see `process_dwg.py`'s module docstring), `cad_model.json`,
 `entity_registry.json`, `relation_graph.json`, `building_spatial_model.json`,
 `building_knowledge_model.json`, `knowledge_graph.json`, `compliance_report.json`,
 `processing_report.json`, `run_manifest.json`, `status.json`, `events.json`. There is no

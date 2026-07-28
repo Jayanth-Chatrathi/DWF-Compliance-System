@@ -1,6 +1,7 @@
 """Geometry normalization for segmented DXF page JSON files."""
 
 from __future__ import annotations
+from envvars import getenv
 
 import json
 import math
@@ -59,7 +60,7 @@ def normalize_page_file(
 
     entities_dict = [e.to_dict() for e in normalized_entities]
     if compute_relationships:
-        # Full-pipeline callers (process_dwf.py) skip this: it only relates
+        # Full-pipeline callers (process_dwg.py) skip this: it only relates
         # entities within this single page, and its output is superseded by
         # the whole-drawing RelationEngine pass that builds relation_graph.json
         # from every page's entities together (also catches cross-page
@@ -201,7 +202,7 @@ def _resolve_workers(max_workers: Optional[int], total: int) -> int:
     if max_workers is not None:
         return max(1, min(int(max_workers), total))
 
-    env_value = os.getenv("DWF_NORMALIZE_WORKERS", "").strip()
+    env_value = (getenv("DWG_NORMALIZE_WORKERS", "") or "").strip()
     if env_value:
         try:
             return max(1, min(int(env_value), total))
@@ -209,7 +210,7 @@ def _resolve_workers(max_workers: Optional[int], total: int) -> int:
             pass
 
     # Default to single-worker for deterministic live progress streaming in UI.
-    # Parallel mode remains available via max_workers or DWF_NORMALIZE_WORKERS.
+    # Parallel mode remains available via max_workers or DWG_NORMALIZE_WORKERS.
     return 1
 
 
