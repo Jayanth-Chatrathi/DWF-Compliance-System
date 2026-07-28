@@ -83,8 +83,11 @@ pipeline) that these later docs supersede. **Do not treat `PROJECT_STATUS.md` as
   only as a secondary/legacy path, not in the live upload→process flow. See [[architecture]] and
   [[pipeline]] section 1 for full detail — this was accurate elsewhere in the wiki already, just not
   reflected on this page until now.
-- **Test suite**: 160 passed, 0 failed (`python -m pytest tests -q` from `backend_python/`, re-run
-  2026-07-28). Matches the count reported in `wiki/log.md`'s 2026-07-21 DWG-migration entry.
+- **Test suite**: 164 passed, 0 failed (`.venv/Scripts/python -m pytest -q` from `backend_python/`,
+  re-run 2026-07-28 after the room-detection hardening commit below — up from the 160 reported in
+  `wiki/log.md`'s 2026-07-21 DWG-migration entry; the 2 previously-known `test_cloudconvert.py` mock
+  failures no longer reproduce). **Note:** run via the repo-root `.venv`, not system Python — system
+  Python lacks `shapely`, which `spatial/rooms.py` imports, and fails to even collect the spatial tests.
 - **Account-wide Postgres persistence** (branch `feature/account-persistence`, **merged to `main`
   2026-07-28**): `dwf_jobs`/`dwf_chat_messages` tables in the team's shared Supabase project, written via
   `api/db.py` (service-role key, bypasses RLS). Only `compliance_report.json` is durably persisted per
@@ -114,6 +117,14 @@ pipeline) that these later docs supersede. **Do not treat `PROJECT_STATUS.md` as
   originally assessed, but `33861778` was processed **before** the room-detection fix above, and door
   attribution as well as opening counts flow through the same `spatial/` pipeline that fix touched, so
   neither number on this job should be trusted as current until it's reprocessed.
+- **Room-detection hardening merged to `main`** (commit `30e8717`, 2026-07-28), follow-up to the fix
+  above: per-wall/room/page confidence scoring replaces flat constants, ARC walls are now recognized in
+  wall-graph construction, the door/window-to-wall matching threshold is adaptive (drawing's own median
+  wall length) instead of a hardcoded 500mm, and unmatched doors/windows are recorded instead of
+  silently dropped. See [[pipeline]] section 4 for detail. Directly relevant to the window-
+  classification bug above: this fix surfaces *unmatched* openings but does not address entities that
+  are never classified as windows in the first place (`cad/classifier.py`) — that root cause is still
+  open.
 - **Global cross-job chat** ([[DWF-Global-Chat-Scope]] in the Obsidian vault) is still scoped-only, not
   built — persistence landing this session (`dwf_jobs` in Postgres) is relevant future infrastructure
   for it but wasn't built with that in mind.

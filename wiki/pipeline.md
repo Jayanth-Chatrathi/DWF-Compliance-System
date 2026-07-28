@@ -178,6 +178,18 @@ for this code path). Full 160-test suite still passes unchanged.
   2026-07-28 — including `33861778`, cited above — has room/door-attribution data baked in from the old
   buggy algorithm and is not auto-regenerated; the 161-vs-7 door gap and the window-count-0 finding
   above should be re-verified against a job reprocessed after this fix before being treated as current.**
+- **Room-detection hardening (commit `30e8717`, 2026-07-28), follow-up to the above:**
+  `spatial/graph.py`/`spatial/rooms.py`/`knowledge/builder.py` now carry a per-wall confidence (0.75
+  clean layer-name match, 0.35 `geometry_fallback` guess) through to room and page confidence — a room
+  bordered by even one fallback-guessed wall reads as lower-confidence than one built entirely from
+  clean walls, instead of every room reporting a flat `0.85`/page `0.9`. Standalone ARC entities are now
+  tessellated into wall-graph segments (previously only LINE/POLYLINE/LWPOLYLINE were recognized, so a
+  curved/rounded wall silently broke its room's boundary closure). `detect_openings()`'s door/window-to-
+  wall matching distance is now derived from the drawing's own median wall length rather than a
+  hardcoded 500mm, since drawing units are assumed-mm, not verified (see [[architecture]]). Doors/
+  windows that can't be matched to any wall within threshold are recorded in a new
+  `unmatched_openings` array — surfaced as a pipeline warning and appended as a caveat on the RAG
+  `spatial_summary` chunk (`rag/chunker.py`) — instead of silently vanishing from door/window counts.
 
 ## 5. API / job lifecycle
 

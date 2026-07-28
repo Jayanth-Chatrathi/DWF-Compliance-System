@@ -261,3 +261,32 @@ post-fix job before being trusted). Explicit note for future readers: any job pr
 2026-07-28 (commit `a493cbe`) has room/door-attribution data baked into
 `building_spatial_model.json`/`building_knowledge_model.json` from the old buggy algorithm and is
 not auto-regenerated - reprocess before trusting room or door counts from an old job.
+
+## [2026-07-28] ingest | Room-detection hardening: confidence scoring, ARC walls, adaptive threshold, unmatched openings
+
+Session was interrupted mid-implementation (terminal closed) and resumed from the uncommitted working
+tree via `git diff`; this is a follow-up to commit `a493cbe`'s planar-face room-detection fix above
+(logged concurrently by another session; both entries reconciled here after a rebase conflict), not a
+fresh request. Read `spatial/graph.py`, `spatial/rooms.py`, `spatial/topology.py`, `rag/chunker.py`,
+`knowledge/builder.py` (both committed state and the pending diff) to verify the change was complete
+and self-consistent before committing as `30e8717`.
+
+Four changes, all in the spatial/knowledge/RAG path: (1) per-wall confidence (0.75 clean layer-match,
+0.35 `geometry_fallback` guess) now propagates to room confidence (min of bordering walls) and page
+confidence (average of rooms), replacing flat `0.85`/`0.9` constants in `knowledge/builder.py`; (2)
+standalone ARC entities are tessellated into wall-graph segments, since only LINE/POLYLINE/LWPOLYLINE
+were previously recognized and any curved wall silently broke its room's boundary closure; (3)
+`detect_openings()`'s matching threshold is now adaptive off the drawing's own median wall length
+instead of a hardcoded 500mm, since drawing units are assumed-mm, not verified; (4) doors/windows with
+no wall within threshold are now recorded in a new `unmatched_openings` array, surfaced as a
+`spatial/topology.py` warning and a caveat appended to the RAG `spatial_summary` chunk, instead of
+silently vanishing from door/window counts.
+
+Verified via `.venv/Scripts/python -m pytest -q` (not system Python, which lacks `shapely` and fails
+spatial-module collection entirely) — full suite 164 passed, 0 failed, up from the previously-known
+160/2 (the 2 known `test_cloudconvert.py` mock failures no longer reproduce). Updated `wiki/pipeline.md`
+section 4 (this hardening pass's bullet, appended after the `a493cbe` entry logged above) and
+`wiki/project-status.md` (test count, new hardening bullet cross-referencing the still-open window-
+classification bug — this change surfaces unmatched openings but doesn't fix root-cause window
+misclassification in `cad/classifier.py`). Committed and pushed to `main` directly, no PR, per this
+repo's usual workflow.
