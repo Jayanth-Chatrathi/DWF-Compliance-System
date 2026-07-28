@@ -7,7 +7,30 @@ sources: []
 
 Synthesized project knowledge base for DWF-Compliance-System. Start here each session.
 
-**Latest, as of 2026-07-22 (git `766f3a3`, merged to `main`):** three things landed since the DWG rewrite
+**Latest, as of 2026-07-28 (branch `feature/account-persistence`, not yet merged to `main`):** two
+things landed this session, both on top of the DWG/Aspose pipeline described below (untouched by
+either): (1) **account-wide Postgres persistence** — a `dwf_jobs`/`dwf_chat_messages` schema in the
+team's shared Supabase project plus `api/db.py`, so compliance reports and chat history survive backend
+restarts/redeploys/different machines instead of living only in `data/jobs/{job_id}/` and browser
+state; raw pipeline artifacts stay as local scratch files with a TTL sweep. (2) **RAG retriever
+accuracy fix** — hybrid top-k search was silently dropping precomputed aggregate/summary chunks
+(project/page/spatial/compliance totals) in favor of individually-ranked entity chunks, so questions
+like "how many doors total" answered from whatever page's chunks happened to rank highest instead of
+the real building-wide count; fixed by always including summary-type chunks regardless of hybrid rank.
+Also surfaced, not yet fixed, and confirmed on a genuinely post-migration job (not stale pre-Aspose
+data — first checked job predated the Aspose commit by ~30 minutes and was re-verified against a real
+2026-07-22 run): classified CAD entity counts and deduplicated opening-detection counts disagree a lot
+(161 classified door entities vs. 7 detected door openings on one real job) because they count
+different things (symbols vs. physical openings, not a bug) — but window classification looks like a
+genuine bug: `window_count: 0` in `cad_model.json` on a drawing whose own layer table has `WINDOW`/
+`A-WIN`/`WINDOW_TEXT` layers, meaning windows are never being classified at all, likely in
+`cad/classifier.py`/`cad/layer_classifier.py` rather than the opening-detection stage. See
+[[project-status]] for detail and the still-open items. **Also corrects a
+staleness gap**: [[project-status]]'s "Verified directly against code" section still described the
+pre-DWG-migration (CloudConvert/DXF) architecture as current, three lint passes after the DWG/Aspose
+migration below made that inaccurate — flagged and corrected in this pass, see [[project-status]].
+
+**As of 2026-07-22 (git `766f3a3`, merged to `main`):** three things landed since the DWG rewrite
 below — (1) a relation-graph hang/OOM root-caused to a 1000x unit-scale bug plus duplicate computation
 and an unbounded dedup cache, now fixed with a bbox prefilter and a `DWF_DWG_ASSUMED_UNIT` override; (2)
 the Data Viewer/`/results` payload and RAG's Weaviate free-tier collection-limit bug (both independently
