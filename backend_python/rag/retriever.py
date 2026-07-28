@@ -18,7 +18,7 @@ _RETURN_PROPERTIES = ["text", "chunk_type", "page_id", "entity_id", "rule_id", "
 # with the cross-page total can lose out even for clearly aggregate questions like
 # "how many rooms in total". Always including these keeps aggregate answers correct
 # regardless of how hybrid search ranks them.
-_ALWAYS_INCLUDE_CHUNK_TYPES = ("project", "page")
+_ALWAYS_INCLUDE_CHUNK_TYPES = ("project", "page", "spatial_summary", "compliance_summary")
 
 
 class HybridRetriever:
