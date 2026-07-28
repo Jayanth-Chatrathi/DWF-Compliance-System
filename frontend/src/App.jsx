@@ -5,6 +5,7 @@ import DownloadableFiles from "./components/DownloadableFiles";
 import FileUpload from "./components/FileUpload";
 import ScanList from "./components/ScanList";
 import ScanDetail from "./components/ScanDetail";
+import ChatJobList from "./components/ChatJobList";
 import LiveEventLog from "./components/LiveEventLog";
 import { supabase } from "./supabaseClient";
 import AuthForm from "./components/AuthForm";
@@ -430,6 +431,17 @@ function App() {
 
   const eta = estimateEta(statusData, progressSamplesRef.current);
 
+  // Switching which run's conversation is open in Chat - reset the in-memory
+  // state so the previous job's messages don't flash before the history/RAG
+  // status effects (keyed on jobId) finish loading the newly selected job's.
+  function handleSelectChatJob(id) {
+    if (id === jobId) return;
+    setJobId(id);
+    setChatHistory([]);
+    setExpandedSources(new Set());
+    setRagStatus({ status: "not_started", chunk_count: 0 });
+  }
+
   /* ── Page Renderers ── */
 
   function renderHomePage() {
@@ -512,12 +524,19 @@ function App() {
   }
 
   function renderChatPage() {
+    const sidebar = (
+      <ChatJobList activeJobId={jobId} onSelect={handleSelectChatJob} refreshKey={statusData.status} />
+    );
+
     if (!jobId) {
       return (
-        <div className="layout layout-single">
-          <section className="card reveal-card" style={{ "--delay": "0ms" }}>
+        <div className="layout layout-single chat-layout">
+          {sidebar}
+          <section className="card reveal-card chat-main" style={{ "--delay": "0ms" }}>
             <h2>Design Chat</h2>
-            <p className="muted" style={{ fontSize: "0.82rem" }}>Upload and process a DWG file from Dashboard first, then return here to query the design.</p>
+            <p className="muted" style={{ fontSize: "0.82rem" }}>
+              Select a previous run on the left, or upload and process a new DWG file from Dashboard first.
+            </p>
           </section>
         </div>
       );
@@ -525,8 +544,9 @@ function App() {
 
     if (ragStatus.status === "not_started" || ragStatus.status === "ingesting") {
       return (
-        <div className="layout layout-single">
-          <section className="card reveal-card chat-card" style={{ "--delay": "0ms" }}>
+        <div className="layout layout-single chat-layout">
+          {sidebar}
+          <section className="card reveal-card chat-card chat-main" style={{ "--delay": "0ms" }}>
             <div className="chat-header"><h2>Design Chat</h2></div>
             <div className="chat-waiting">
               <span className={`chat-status-dot ${ragStatus.status === "ingesting" ? "chat-status-ingesting" : "chat-status-pending"}`} />
@@ -543,8 +563,9 @@ function App() {
 
     if (ragStatus.status === "failed") {
       return (
-        <div className="layout layout-single">
-          <section className="card reveal-card" style={{ "--delay": "0ms" }}>
+        <div className="layout layout-single chat-layout">
+          {sidebar}
+          <section className="card reveal-card chat-main" style={{ "--delay": "0ms" }}>
             <h2>Design Chat</h2>
             <p className="muted" style={{ fontSize: "0.82rem" }}>RAG indexing failed. The pipeline completed successfully but the index could not be built. Check server logs.</p>
           </section>
@@ -570,8 +591,9 @@ function App() {
     }
 
     return (
-      <div className="layout layout-single">
-        <section className="card reveal-card chat-card" style={{ "--delay": "0ms" }}>
+      <div className="layout layout-single chat-layout">
+        {sidebar}
+        <section className="card reveal-card chat-card chat-main" style={{ "--delay": "0ms" }}>
           <div className="chat-header">
             <h2>Design Chat</h2>
             <span className="chat-badge">{ragStatus.chunk_count} chunks indexed</span>
