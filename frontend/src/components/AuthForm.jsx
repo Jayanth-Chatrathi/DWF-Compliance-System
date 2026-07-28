@@ -29,11 +29,30 @@ function AuthForm() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
 
   function switchMode(nextMode) {
     setMode(nextMode);
     setError("");
     setNotice("");
+  }
+
+async function handleForgotPassword(e) {
+    e.preventDefault();
+    setError("");
+    setNotice("");
+    setLoading(true);
+
+    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: window.location.origin,
+    });
+
+    setLoading(false);
+    if (error) {
+      setError(error.message);
+    } else {
+      setNotice("Password reset email sent — check your inbox.");
+    }
   }
 
   async function handleSubmit(e) {
@@ -110,6 +129,42 @@ function AuthForm() {
         </button>
       </div>
 
+      {showForgotPassword ? (
+        <form onSubmit={handleForgotPassword} className="auth-form">
+          <label htmlFor="auth-email-forgot">Email</label>
+          <input
+            id="auth-email-forgot"
+            className="search"
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            autoComplete="email"
+            required
+          />
+
+          {error ? <p className="auth-message auth-message-error">{error}</p> : null}
+          {notice ? <p className="auth-message auth-message-ok">{notice}</p> : null}
+
+          <button type="submit" className="button auth-submit" disabled={loading}>
+            {loading ? "..." : "Send reset link"}
+          </button>
+          <button
+            type="button"
+            onClick={() => { setShowForgotPassword(false); setError(""); setNotice(""); }}
+            style={{
+              background: "none",
+              border: "none",
+              color: "var(--muted)",
+              fontSize: "0.82rem",
+              cursor: "pointer",
+              marginTop: "8px",
+              textDecoration: "underline",
+            }}
+          >
+            Back to sign in
+          </button>
+        </form>
+      ) : (
       <form onSubmit={handleSubmit} className="auth-form">
         {mode === "sign_up" && (
           <div className="auth-name-row">
@@ -163,6 +218,24 @@ function AuthForm() {
           required
           minLength={6}
         />
+{mode === "sign_in" && (
+          <button
+            type="button"
+            onClick={() => { setShowForgotPassword(true); setError(""); setNotice(""); }}
+            style={{
+              background: "none",
+              border: "none",
+              color: "var(--muted)",
+              fontSize: "0.78rem",
+              textAlign: "right",
+              cursor: "pointer",
+              padding: "2px 0",
+              textDecoration: "underline",
+            }}
+          >
+            Forgot password?
+          </button>
+        )}
 
         {mode === "sign_up" && (
           <>
@@ -198,6 +271,7 @@ function AuthForm() {
           {loading ? "..." : mode === "sign_up" ? "Create Account" : "Sign In"}
         </button>
       </form>
+      )}
     </div>
   );
 }
