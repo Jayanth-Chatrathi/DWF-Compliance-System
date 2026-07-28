@@ -194,6 +194,41 @@ for this code path). Full 160-test suite still passes unchanged.
 - `backend_python/entity_store/` and `knowledge/` hold the entity registry (deterministic UUIDs) and the
   higher-level knowledge-model abstractions (`knowledge_model.json`).
 
+**Wasted work audit, 2026-07-29.** A sweep of every artifact against its actual readers, measured
+on job `c2d1b079` (7 MB DWG). Two items were fixed, three remain as known dead weight:
+
+- **Fixed — `cad_model.json`'s wall topology was 2.1 GB of provably wrong data.**
+  `documents[].topology.wall_relationships` held **12,382,776** entries, exactly C(4977,2), every
+  one saying `"connected"`. `cad/entities.py`'s `Wall.to_dict()` puts `start`/`end` at the top
+  level, but `cad/topology.py` read `w["geometry"]["start"]` — absent, so **every wall defaulted to
+  a zero-length segment at the origin**. That explains all four symptoms at once: every pair
+  "connected" (`_snapped([0,0],[0,0])` is always true), the spatial broad-phase inert (identical
+  bounds), `parallel_wall_count`/`perpendicular_wall_count` **0** (no angle from a zero-length
+  segment), and `opening_candidates` **0** (the `pt != [0.0, 0.0]` guard discarded every endpoint).
+  Note the second bug the first was hiding: wall points are 3D `[x, y, z]` and
+  `spatial.bounds.bounds_from_point` unpacks two ordinates, so the endpoint-gap loop **had never
+  executed on real data** and raised as soon as the geometry fix let real points reach it. Both are
+  fixed together (`_wall_endpoints` accepts either dict shape, `_xy` truncates to the plane, walls
+  with unreadable geometry are dropped rather than defaulted). Result on the sample: 46.9 s → 8.4 s,
+  2,148 MB → 22.9 MB, and real numbers — 87,666 connected / 16,697 parallel / 22,601 perpendicular
+  / 2,511 opening candidates. `tests/test_cad.py`'s fixture had emitted *both* dict shapes, so it
+  exercised a shape nothing produces; it now emits exactly `Wall.to_dict()`'s, with 3D points.
+- **Fixed — RAG ingestion parsed 2,831 MB to use 0.63 MB.** `rag/chunker.py` reads only layer names
+  and text labels out of `cad_model.json` (0.022% of it), at 13.7 s and a multi-gigabyte memory
+  spike per job. `process_dwg.py` now writes those fields into `cad_model_summary.json` as a
+  `documents[]` digest (~10 KB) and the chunker prefers it, falling back to the full file for jobs
+  processed earlier. Chunks are byte-identical either way; the read is ~1300x faster.
+- **Still dead, left in place:** `relation_graph.json` (191 MB, 783,379 edges, 15.4 s) is read by
+  nothing but the download button; `spatial_debug.json` (5.7 MB) is read by nothing and is not even
+  downloadable — **but it is the only place the actual room polygon coordinates are stored**
+  (`building_spatial_model.json` keeps only boundary wall ids, centroid and area), so it should be
+  folded into the spatial model rather than deleted; `knowledge_graph.json` (1.4 MB) is byte-identical
+  to the copy already embedded inside `building_knowledge_model.json`; and `evidence_records`,
+  `line_groups` and `room_candidates` inside `cad_model.json` have no readers at all.
+
+Net effect of the two fixes on the sample job: artifacts **3,082 MB → 301 MB (90% smaller)**,
+`process_dwg` end-to-end **137.4 s → 28.3 s**, with identical compliance output.
+
 ## 4. Compliance evaluation
 
 - `backend_python/compliance/` holds **two** engines answering different questions. `plot_engine.py`

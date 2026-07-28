@@ -686,3 +686,62 @@ Updated `wiki/pipeline.md` (§0 `measure_site`, §4 rewritten with both engines,
 rules, and the two measured blockers), `wiki/architecture.md` (job artifacts — `site_geometry.json`),
 `wiki/project-status.md` (new "Verified directly against code (2026-07-29)" section and a rewritten
 next-check section giving the dependency order for going further), and `wiki/index.md` (top banner).
+
+## [2026-07-29] lint | Wasted-work audit: cad_model.json was 2.8 GB, 2.1 GB of it a bug
+
+Prompted by "are there any useless processings done in the pipeline? anything which have no
+contribution to the compliance report?" Mapped every artifact to its actual readers and measured
+sizes and timings on job `c2d1b079` (7 MB DWG, 137.4 s recorded, ~3.0 GB of artifacts).
+
+The dominant finding was not a design choice but a bug. `cad_model.json` was **2,831 MB**, of which
+**2,148 MB (76%)** was `documents[].topology.wall_relationships` holding **12,382,776** entries —
+exactly C(4977,2), the complete pairwise matrix of the drawing's 4,977 walls — every one recorded as
+`"connected"` with evidence `"shared_endpoint"`. Root cause: `cad/entities.py`'s `Wall.to_dict()`
+emits `start`/`end` at the top level, while `cad/topology.py::analyse_topology` read
+`w.get("geometry")` then `geo.get("start", [0.0, 0.0])`. With no `geometry` key every wall collapsed
+to a zero-length segment at the origin, which explains all four observed symptoms simultaneously:
+every pair "connected" (`_snapped([0,0],[0,0])` is always true), the SpatialIndex broad-phase inert
+(every wall's bounds identical), `parallel_wall_count` and `perpendicular_wall_count` both 0 (a
+zero-length segment has no angle), and `opening_candidates` 0 (the `pt != [0.0, 0.0]` guard
+discarded every endpoint). Confirmed on a closed square: as production calls it, all 6 pairs come
+back "connected"; with the geometry key, the correct 4 connected + 4 perpendicular.
+
+Fixing the key alone crashes, which is why this survived: wall points are 3D `[x, y, z]` and
+`spatial.bounds.bounds_from_point` unpacks a 2-tuple, so the endpoint-gap loop had **never executed
+on real data** and raised the moment real points reached it. Fixed together — `_wall_endpoints`
+accepts either dict shape, `_xy` truncates to the plane (rather than loosening `bounds_from_point`,
+whose 2-tuple contract its other callers rely on), and walls with unreadable geometry are dropped
+instead of defaulted to the origin. `tests/test_cad.py`'s fixture had emitted *both* dict shapes
+with 2D points — a shape nothing in the pipeline produces — so the tests passed while production was
+broken; it now emits exactly `Wall.to_dict()`'s, in 3D, with regression tests for the all-pairs
+case, the 3D crash, opening detection, and dropped-vs-defaulted bad walls. Two of my first
+expectations there were wrong and the code was right: parallel/perpendicular detection is
+deliberately proximity-bounded at `nearby_distance` (500 units), and the opening window is
+`(SNAP_TOLERANCE*2, SNAP_TOLERANCE*30]` = (4, 60] units. Both are now asserted as documented
+behaviour rather than assumed away.
+
+Second fix: `rag/chunker.py` parsed all 2,831 MB of `cad_model.json` to read layer names and text
+labels — 0.63 MB, **0.022%** of the file — at 13.7 s and a multi-gigabyte memory spike per ingest.
+(There was a visible scar from this: `_LARGE_ARTIFACTS` in `api/routes.py` excludes `cad_model` from
+`extracted_info.json` because bundling it "could OOM the pipeline process" — the symptom was worked
+around, the 2.1 GB underneath never traced.) `process_dwg.py` now writes a `documents[]` digest
+(~10 KB) into the existing `cad_model_summary.json`, and the chunker prefers it, falling back to the
+full file for jobs processed before the digest existed. Verified byte-identical chunks either way,
+~1300x faster.
+
+Left in place and documented rather than removed: `relation_graph.json` (191 MB, 783,379 edges,
+15.4 s engine time) has no reader but the download button; `spatial_debug.json` (5.7 MB) has no
+reader and not even a download route, but is the only place the actual room polygon coordinates
+live — `building_spatial_model.json` keeps only boundary wall ids, centroid and area — so it should
+be folded into the spatial model rather than deleted, since the room-labelling work needs it;
+`knowledge_graph.json` is byte-identical to the copy already inside `building_knowledge_model.json`;
+and `evidence_records`, `line_groups`, `room_candidates` inside `cad_model.json` have no readers.
+
+Verified end to end with a real licensed run (`.env` loaded, so 20,230 entities, not Aspose's
+1,957-entity eval mode): artifacts **3,082 MB → 301 MB (90% smaller)**, `process_dwg` **137.4 s →
+28.3 s**, `cad_model.json` **2,831 MB → 51 MB**, topology now reporting 87,666 connected / 16,697
+parallel / 22,601 perpendicular / 2,511 openings — and the compliance flow re-run against the
+freshly generated artifacts produced an identical report. Suite **243 passed / 1 skipped** (up from
+231; `tests/test_rag_chunker_compliance.py` renamed to `tests/test_rag_chunker.py` now that it
+covers both halves of the chunker). Updated `wiki/pipeline.md` (new audit block at the end of
+section 3), `wiki/project-status.md`, and `wiki/index.md`.

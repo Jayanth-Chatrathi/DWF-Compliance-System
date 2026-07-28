@@ -28,8 +28,22 @@ correctness. **Two upstream blockers were measured, not assumed, and stop this g
 essentially all artifacts of door *symbol* primitives and empty room→door attribution), and room
 labels cannot be joined to room geometry at all (all 2,748 `cad_model.json` text positions are
 `[0,0]`, `entity_registry.json` has no text, and zero of 13 tenancy labels fall inside any of the 102
-detected room polygons). Suite **231 passed / 1 skipped**, up from 179. See [[pipeline]] §0 and §4,
+detected room polygons). Suite **243 passed / 1 skipped**, up from 179. See [[pipeline]] §0 and §4,
 and [[project-status]] for the dependency order for going further.
+
+**Also 2026-07-29: a wasted-work audit found `cad_model.json` was 2.8 GB, 2.1 GB of it one wrong
+array, and cut the extraction pipeline from 137 s to 28 s.** `topology.wall_relationships` held
+12,382,776 entries — exactly C(4977,2), every wall paired with every other, all recorded
+`"connected"` — because `cad/topology.py` read `w["geometry"]["start"]` while `Wall.to_dict()` emits
+`start` at the top level, collapsing every wall onto the origin. A second bug sat underneath it
+(wall points are 3D, `bounds_from_point` unpacks two ordinates), so opening detection had never run
+at all; the test fixture masked both by emitting *two* dict shapes, one of which nothing produces.
+Both fixed, plus RAG ingestion parsing all 2,831 MB of `cad_model.json` to use 0.63 MB of it — now
+served from a ~10 KB digest. Measured: artifacts **3,082 MB → 301 MB**, and topology now reports
+real values (87,666 connected / 16,697 parallel / 22,601 perpendicular / 2,511 openings) with the
+compliance output unchanged. Known dead weight deliberately left, with reasons: `relation_graph.json`
+(191 MB, no reader), `spatial_debug.json` (holds the only copy of the room polygons — fold it in,
+don't delete), `knowledge_graph.json` (duplicate). See [[pipeline]] §3.
 
 **As of 2026-07-28 (git `7c2cf85`, GitHub issue #8): account persistence is now org-scoped,
 not user-scoped, and a real BCNF violation got fixed along the way.** `dwf_jobs`/`dwf_chat_messages`

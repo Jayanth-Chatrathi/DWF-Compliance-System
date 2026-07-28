@@ -78,6 +78,25 @@ pipeline) that these later docs supersede. **Do not treat `PROJECT_STATUS.md` as
 
 ## Verified directly against code (2026-07-29)
 
+- **A wasted-work audit found `cad_model.json` was 2.8 GB of which 2.1 GB was one wrong array,
+  and halved the pipeline by fixing it.** `topology.wall_relationships` held 12,382,776 entries —
+  exactly C(4977,2), the complete pairwise matrix of every wall — all saying `"connected"`, because
+  `cad/topology.py` read `w["geometry"]["start"]` while `Wall.to_dict()` emits `start` at the top
+  level, collapsing every wall onto the origin. A second bug was hidden underneath it (wall points
+  are 3D; `bounds_from_point` unpacks two ordinates), so opening detection had never run. Both
+  fixed; the test fixture that masked it — it emitted *both* dict shapes — now emits only the one
+  production produces. Separately, RAG ingestion was parsing all 2,831 MB of `cad_model.json` to
+  use 0.63 MB of it, now served from a ~10 KB digest in `cad_model_summary.json`. Measured on job
+  `c2d1b079`: artifacts **3,082 MB → 301 MB**, `process_dwg` **137.4 s → 28.3 s**, topology now
+  reporting real values (87,666 connected / 16,697 parallel / 22,601 perpendicular / 2,511
+  openings), compliance output unchanged. Suite **243 passed / 1 skipped**. See [[pipeline]] §3.
+- **Known remaining dead weight, deliberately left:** `relation_graph.json` (191 MB, 783,379 edges,
+  15.4 s) has no reader but the download button; `spatial_debug.json` (5.7 MB) has no reader and no
+  download route, but holds the only copy of the room polygon coordinates — fold it into
+  `building_spatial_model.json` rather than deleting it, since the room-labelling work below needs
+  it; `knowledge_graph.json` duplicates a block already inside `building_knowledge_model.json`; and
+  `evidence_records`/`line_groups`/`room_candidates` in `cad_model.json` have no readers.
+
 - **The compliance report now uses the extraction pipeline's geometry — for the plot rules only**
   (branch `feature/geometry-backed-compliance`). Until this change *none* of `process_dwg.py`'s
   output reached the report: the flow re-read the DWG and every finding came from text annotations
