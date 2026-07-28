@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import api from "../apiClient";
+import EmailReportButton from "./EmailReportButton";
 
 function ScanDetail({ jobId, onBack }) {
   const [report, setReport] = useState({ loading: true, error: null, pdfUrl: null });
@@ -53,9 +54,12 @@ function ScanDetail({ jobId, onBack }) {
           <div style={{ display: "flex", alignItems: "center", gap: "10px", margin: "0 0 10px" }}>
             <h3 style={{ margin: 0, fontSize: "0.9rem" }}>Compliance Report</h3>
             {!report.loading && !report.error && (
-              <button type="button" className="tab" onClick={downloadPdf}>
-                Download PDF
-              </button>
+              <>
+                <button type="button" className="tab" onClick={downloadPdf}>
+                  Download PDF
+                </button>
+                <EmailReportButton jobId={jobId} />
+              </>
             )}
           </div>
           {report.loading ? (

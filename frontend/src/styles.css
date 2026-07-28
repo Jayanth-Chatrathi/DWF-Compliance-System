@@ -1320,6 +1320,13 @@ body {
 .filename { font-size: 0.75rem; font-family: var(--font-mono); color: var(--muted); margin: 10px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .upload-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; }
+.email-on-complete-check {
+  display: flex; align-items: center; gap: 7px;
+  margin-top: 12px;
+  font-size: 0.78rem; color: var(--muted);
+  cursor: pointer; user-select: none;
+}
+.email-on-complete-check input[type="checkbox"] { accent-color: var(--primary); cursor: pointer; }
 
 .file-chip {
   display: inline-flex;
@@ -1742,6 +1749,44 @@ body {
 .tab { padding: 6px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface); color: var(--muted); cursor: pointer; font-size: 0.78rem; font-weight: 500; transition: all 180ms var(--spring); font-family: var(--font); backdrop-filter: blur(8px); }
 .tab:hover { color: var(--primary); border-color: var(--border-hover); transform: translateY(-1px); box-shadow: var(--shadow); }
 .tab-active { background: var(--primary-subtle); color: var(--primary); border-color: var(--border-hover); box-shadow: var(--shadow); }
+
+/* Email report modal */
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 1000;
+  background: rgba(10, 8, 30, 0.55);
+  backdrop-filter: blur(6px);
+  display: flex; align-items: center; justify-content: center;
+  padding: 20px;
+  animation: fadeIn 160ms var(--easing);
+}
+.modal-card {
+  width: 100%; max-width: 380px;
+  background: var(--surface);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 22px;
+  box-shadow: var(--shadow-lg);
+  animation: modalPop 200ms var(--spring);
+}
+.modal-title { margin: 0 0 4px; font-size: 1rem; font-weight: 700; color: var(--text); }
+.modal-input {
+  width: 100%; box-sizing: border-box;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-hover);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 0.85rem;
+  outline: none;
+  transition: border-color 180ms var(--easing);
+}
+.modal-input:focus { border-color: var(--border-hover); }
+.modal-error { color: var(--error); font-size: 0.76rem; margin: 8px 0 0; }
+.modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+@keyframes modalPop { from { opacity: 0; transform: scale(0.96) translateY(6px); } to { opacity: 1; transform: none; } }
 
 /* Documents */
 .doc-tabs { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; margin-bottom: 16px; background: var(--surface); backdrop-filter: blur(8px); }

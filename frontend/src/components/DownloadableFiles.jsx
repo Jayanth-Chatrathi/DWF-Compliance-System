@@ -1,4 +1,5 @@
 import api from "../apiClient";
+import EmailReportButton from "./EmailReportButton";
 
 const FILE_LABELS = {
   dxf_semantic: "DXF Semantic",
@@ -39,11 +40,12 @@ function handleDownload(jobId, key) {
 // Downloadable JSON artifacts for the job that just finished, held only in the
 // `results` state passed in from App.jsx - never persisted, so this list
 // disappears on refresh/new upload and only exists while the page is loaded.
-function DownloadableFiles({ results }) {
+function DownloadableFiles({ results, autoOpenEmail, onAutoOpenEmailHandled }) {
   const jobId = results?.job_id;
   const generated = results?.generated_files || {};
+  const hasCompliancePdf = Boolean(generated.compliance_report_pdf);
   const items = Object.entries(generated)
-    .filter(([key]) => key !== "compliance_report")
+    .filter(([key]) => key !== "compliance_report" && key !== "compliance_report_pdf")
     .map(([key, info]) => ({ key, sizeBytes: info?.size_bytes || 0 }));
 
   if (!jobId) return null;
@@ -51,8 +53,27 @@ function DownloadableFiles({ results }) {
   return (
     <section className="card">
       <h2>Extracted Files</h2>
+
+      {hasCompliancePdf && (
+        <div className="doc-item scan-file-item" style={{ marginBottom: "8px" }}>
+          <span className="doc-name">Compliance Report (PDF)</span>
+          <span className="doc-path">{formatBytes(generated.compliance_report_pdf?.size_bytes)}</span>
+          <div style={{ display: "flex", gap: "8px", justifySelf: "start" }}>
+            <button type="button" className="tab" onClick={() => handleDownload(jobId, "compliance_report_pdf")}>
+              Download
+            </button>
+            <EmailReportButton
+              jobId={jobId}
+              filenameHint={jobId}
+              autoOpen={autoOpenEmail}
+              onAutoOpenHandled={onAutoOpenEmailHandled}
+            />
+          </div>
+        </div>
+      )}
+
       {!items.length ? (
-        <p className="muted" style={{ fontSize: "0.81rem" }}>No downloadable files for this scan yet.</p>
+        !hasCompliancePdf && <p className="muted" style={{ fontSize: "0.81rem" }}>No downloadable files for this scan yet.</p>
       ) : (
         <div className="doc-list">
           {items.map((file) => (
