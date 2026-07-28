@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 
 from .routes import router  # also puts backend_python/ on sys.path
 
@@ -46,3 +47,10 @@ app.add_middleware(
 )
 
 app.include_router(router)
+
+_FAQ_PATH = Path(__file__).resolve().parents[1] / "static" / "faq.html"
+
+
+@app.get("/faq", include_in_schema=False)
+def faq_page() -> FileResponse:
+    return FileResponse(_FAQ_PATH)
