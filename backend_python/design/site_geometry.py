@@ -118,6 +118,9 @@ class SiteGeometry:
     # cheapest available confidence signal, so the spread is reported rather than hidden.
     view_count: int = 0
     built_up_spread_sqm: Tuple[float, float] = (0.0, 0.0)
+    # Edge clearances for every view, not just the greatest-extent one used for coverage. A
+    # setback applies to the whole building, so the binding case is the tightest storey.
+    view_clearances_m: List[List[float]] = field(default_factory=list)
 
     warnings: List[str] = field(default_factory=list)
 
@@ -126,7 +129,28 @@ class SiteGeometry:
         return min((e.clearance_m for e in self.edges), default=0.0)
 
     def clearances_m(self) -> List[float]:
+        """Edge clearances of the view coverage was measured on."""
         return [e.clearance_m for e in self.edges]
+
+    def binding_clearances_m(self, exempt_edges: int = 1) -> List[float]:
+        """Clearances (ascending) of the view that constrains the setback most.
+
+        A sheet draws the same plot once per storey, and coverage picks the *largest* built
+        extent - which is not necessarily the storey coming closest to a boundary. On the sample
+        the greatest-extent view measures 1.93 m to one side while another measures 1.91 m, so
+        evaluating only the former would understate the breach.
+
+        `exempt_edges` mirrors the evaluator's frontage allowance: the tightest edge is set aside
+        before comparing, since geometry cannot say which edge faces the road. Views are then
+        ordered by their remaining clearances, smallest first, and the tightest is returned.
+        Comparing the whole sorted list (not just its first element) keeps ties deterministic.
+        """
+        views = [sorted(v) for v in (self.view_clearances_m or []) if v]
+        if not views and self.edges:
+            views = [sorted(self.clearances_m())]
+        if not views:
+            return []
+        return min(views, key=lambda v: (v[exempt_edges:] or v, v))
 
     def to_dict(self) -> Dict[str, Any]:
         payload = asdict(self)
@@ -208,33 +232,41 @@ def build_site_geometry(
         LOGGER.info("site geometry: plot boundary found (%s) but no building outline inside it", match_method)
         return None
 
-    # The largest built extent inside the plot is the ground floor, which is what municipal
-    # coverage is measured on; upper floors and roof outlines are smaller. Sorting by entity id
-    # as the tie-break keeps repeated runs byte-identical.
+    # The greatest built extent within the plot is what coverage is measured against. Note this
+    # is *not* necessarily the ground floor: on the sample sheet the mezzanine outline beats the
+    # ground floor by 0.64 m2, and the drawing's floor-plan titles ("GROUND FLOOR PLAN", ...) all
+    # live at one coordinate inside an unplaced block, so a view cannot be tied to a storey
+    # spatially. Greatest-extent is the right quantity for coverage regardless of which storey
+    # produces it - a mezzanine that oversails the ground floor really does cover more plot.
+    # Sorting by entity id as the tie-break keeps repeated runs byte-identical.
     pairings.sort(key=lambda p: (-p.inside_area, p.plot["id"], p.footprint["id"]))
     best = pairings[0]
     # Agreement is measured between *views*, so collapse each plot copy to its own best outline
     # first. Comparing every pairing instead would read an unrelated polygon that merely happens
     # to sit inside the plot as a disagreeing view.
     per_view: Dict[str, float] = {}
+    best_by_view: Dict[str, _Pairing] = {}
     for pairing in pairings:
         key = pairing.plot["id"]
-        per_view[key] = max(per_view.get(key, 0.0), pairing.inside_area)
+        if pairing.inside_area > per_view.get(key, 0.0):
+            per_view[key] = pairing.inside_area
+            best_by_view[key] = pairing
     insides = sorted(per_view.values())
 
     plot_poly = best.plot["poly"]
     foot_poly = best.footprint["poly"]
     ring = list(plot_poly.exterior.coords)[:-1]
 
-    edges: List[PlotEdge] = []
-    for i in range(len(ring)):
-        a, b = ring[i], ring[(i + 1) % len(ring)]
-        edge = LineString([a, b])
-        edges.append(PlotEdge(
-            index=i,
-            length_m=round(edge.length / _MM_PER_M, 3),
-            clearance_m=round(edge.distance(foot_poly) / _MM_PER_M, 3),
-        ))
+    edges = _measure_edges(plot_poly, foot_poly, LineString)
+    # Setback is a property of the building, not of one storey: the binding case is the tightest
+    # clearance anywhere on it. Coverage's greatest-extent view is not necessarily that case (on
+    # the sample it measures 1.93 m to one side boundary while another view measures 1.91 m), so
+    # every view is measured and the evaluator is given all of them.
+    view_clearances: List[List[float]] = []
+    for key in sorted(best_by_view):
+        pairing = best_by_view[key]
+        view_edges = _measure_edges(pairing.plot["poly"], pairing.footprint["poly"], LineString)
+        view_clearances.append([e.clearance_m for e in view_edges])
 
     if len(insides) > 1 and (max(insides) - min(insides)) / max(insides) > 0.10:
         warnings.append(
@@ -265,6 +297,7 @@ def build_site_geometry(
         corroborated=corroborated,
         view_count=len({p.plot["id"] for p in pairings}),
         built_up_spread_sqm=(round(min(insides) / _MM2_PER_M2, 2), round(max(insides) / _MM2_PER_M2, 2)),
+        view_clearances_m=view_clearances,
         warnings=warnings,
     )
     LOGGER.info(
@@ -391,6 +424,20 @@ def _pair_footprints(
                 continue
             pairings.append(_Pairing(plot=plot, footprint=cand, inside_area=inside))
     return pairings
+
+
+def _measure_edges(plot_poly: Any, foot_poly: Any, linestring_cls: Any) -> List[PlotEdge]:
+    """Length and clear distance to the building outline, for each edge of a plot polygon."""
+    ring = list(plot_poly.exterior.coords)[:-1]
+    edges: List[PlotEdge] = []
+    for i in range(len(ring)):
+        edge = linestring_cls([ring[i], ring[(i + 1) % len(ring)]])
+        edges.append(PlotEdge(
+            index=i,
+            length_m=round(edge.length / _MM_PER_M, 3),
+            clearance_m=round(edge.distance(foot_poly) / _MM_PER_M, 3),
+        ))
+    return edges
 
 
 def _to_metres(ring: Sequence[Sequence[float]]) -> List[List[float]]:

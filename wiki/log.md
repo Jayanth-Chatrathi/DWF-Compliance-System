@@ -745,3 +745,50 @@ freshly generated artifacts produced an identical report. Suite **243 passed / 1
 231; `tests/test_rag_chunker_compliance.py` renamed to `tests/test_rag_chunker.py` now that it
 covers both halves of the chunker). Updated `wiki/pipeline.md` (new audit block at the end of
 section 3), `wiki/project-status.md`, and `wiki/index.md`.
+
+## [2026-07-29] lint | Setback review: verdict upheld, two reporting defects fixed
+
+Prompted by "Minimum setback (side & rear) why did this FAIL after the integration? Can you double
+check everything". Re-derived the finding four independent ways rather than re-reading the earlier
+reasoning, and separately confirmed the drawing under test (`C:\Users\ryhan\Downloads\DWG_SAMPLE.dwg`,
+sha256 `9ce4ba87145719e2…`) is byte-identical to `data/jobs/c2d1b079/input.dwg`, so every figure
+quoted so far came from that file.
+
+**The FAILED verdict is correct.** (1) The plot polygon is unambiguous: 30.000 × 21.500 m = 645.00 m²,
+matching the certificate exactly. (2) The building outline is corroborated by real wall geometry, not
+by a drafting artifact — measuring `A-Wall`/`WALL` entities directly gives 2.85 / 0.00 / 0.00 / 1.85 m
+against the outline's 3.00 / 0.00 / 0.00 / 1.93 m. (3) The tight edge is the main façade, not a
+protrusion: **91.9 m of wall length** sits closer than 2.5 m to that boundary (38 segments clustered
+at 2.0 m), whereas the compliant rear edge has **zero** wall closer than 2.5 m and 119.5 m sitting at
+3.0 m. (4) All 8 views agree: `3 / 0 / 0 / ~1.9–2.0` on occupied storeys, `3 / 0 / 0 / 3.0` on the
+roof plans. The verdict is also robust to interpretation — exempting the frontage *and* the
+adjacency-permitted side still leaves the ~1.9 m edge breaching. Why it passed before: the annotation
+path took the modal of 24 SETBACK callouts (3.0 m), and the drawing does achieve 3.0 m — on the rear.
+
+Two defects found in the new implementation, neither changing any verdict:
+
+*Reporting.* The recommendation read "2 plot edge(s) are within 3 m" while, in the same sentence,
+quoting the certificate condition permitting one of them to be on the boundary — telling a reviewer
+that a deliberate party wall and a 1.1 m shortfall are the same defect. Breaches are now described in
+two groups (`edges_short_of_requirement_m`, `edges_built_on_boundary`) and `observed_m` headlines the
+genuine shortfall, falling back to the tightest regulated edge when there is none. Both groups still
+count toward the verdict — the exemption remains a reviewer's call, per the earlier decision to take
+the strict reading and not auto-apply it; only the wording changed. Verified against the case where
+the *only* breach is boundary-attached: still FAILED, `observed_m` 0.0.
+
+*Wrong view.* `site_geometry.py` asserted in a comment that "the largest built extent inside the plot
+is the ground floor". It is not — on this sheet the mezzanine outline beats the ground floor by
+0.64 m², and the floor-plan titles all share one coordinate inside an unplaced block, so a view
+cannot be tied to a storey spatially. Greatest-extent is nonetheless the right quantity for coverage
+(a mezzanine that oversails the ground floor does cover more plot), so the selection stands and the
+false comment was corrected. But a *setback* binds on the tightest storey, not the largest, so
+`SiteGeometry` now records `view_clearances_m` for every view and `binding_clearances_m()` returns
+the most constraining one (frontage exemption applied before comparing, deterministic tie-break).
+On the sample this moves the reported shortfall from 1.93 m to **1.914 m**.
+
+Verified end to end on the real DWG: report summary byte-identical before and after (8 rules,
+4 passed / 1 failed / 3 warning, NON_COMPLIANT), every rule's status and confidence unchanged — only
+the setback evidence and wording differ. Suite **254 passed / 1 skipped** (up from 243). Two of the
+new tests initially failed on my own wrong expectations, not the code: an obsolete assertion that
+`observed_m` is 0.0 (deliberately changed), and a fixture whose "tighter" storey was larger in area
+and so won coverage — corrected to a genuinely narrower one. Updated `wiki/pipeline.md` §4.

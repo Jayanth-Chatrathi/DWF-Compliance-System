@@ -49,6 +49,11 @@ _MEASURED_CONFIDENCE = 0.85
 _ADJACENCY_TOKENS = ("adjacent", "adjoin", "abut", "party wall", "attached to")
 _BOUNDARY_TOKENS = ("plot", "boundary", "neighbor", "neighbour", "wall")
 
+# Below this, an edge is coincident with the plot boundary (built against it) rather than set
+# back by a small amount. One millimetre at the pipeline's canonical scale - drafting noise is
+# far smaller than any real setback, and a genuine gap is metres, not millimetres.
+_ON_BOUNDARY_TOLERANCE_M = 0.001
+
 
 def evaluate_plot_compliance(
     design: DesignModel,
@@ -229,37 +234,71 @@ def _setback_measured(
     than guess, this exempts the *single most favourable* edge and tests the rest: if the second
     smallest clearance still falls short, the design breaches the setback under every possible
     frontage assignment, which is a conclusion the drawing supports without knowing the road side.
+
+    The clearances come from the view that constrains the building most, not from the one coverage
+    was measured on - a setback binds on the tightest storey (see SiteGeometry.binding_clearances_m).
+
+    Breaches are *described* in two groups, because they are not the same finding. An edge at
+    (effectively) zero clearance is built hard against the boundary, which the certificate may
+    expressly permit - the sample's conditions say "Adjacent to the neighboring plot as shown in
+    the statement". An edge that merely falls short of the requirement has no such reading. Both
+    still count toward the verdict: the exemption is a human's call, not this engine's, so nothing
+    is auto-applied. Only the wording distinguishes them, so a reviewer is not told that a
+    deliberately attached party wall and a 1.1 m shortfall are the same defect.
     """
-    clearances = sorted(site.clearances_m())
+    clearances = site.binding_clearances_m(exempt_edges=1)
     # The best case for the design: treat the tightest edge as the exempt frontage.
     regulated = clearances[1:] if len(clearances) > 1 else clearances
     breaches = [c for c in regulated if c + 1e-6 < required]
     status = "PASSED" if not breaches else "FAILED"
 
+    # "Built to the boundary" rather than "short of the requirement": below one drawing unit
+    # (1 mm at the pipeline's canonical scale) is a deliberate coincident line, not a gap.
+    on_boundary = [c for c in breaches if c <= _ON_BOUNDARY_TOLERANCE_M]
+    short = [c for c in breaches if c > _ON_BOUNDARY_TOLERANCE_M]
+
     adjacency = _adjacency_conditions(rules)
     if status == "PASSED":
         recommendation = ""
     else:
-        recommendation = (
-            f"{len(breaches)} plot edge(s) are within {required:g} m of the building outline "
-            f"(measured clear distances: {', '.join(f'{c:g} m' for c in clearances)}). This holds "
-            "whichever edge is the road frontage, since only one edge can be exempt. "
-        )
-        if adjacency:
-            recommendation += (
-                "Note the certificate condition permitting construction adjacent to the "
-                f"neighbouring plot ({adjacency[0]}) - confirm whether it exempts the "
-                "zero-clearance boundaries before treating this as a breach."
+        parts: List[str] = []
+        if short:
+            parts.append(
+                f"{len(short)} plot edge(s) fall short of the required {required:g} m "
+                f"({', '.join(f'{c:g} m' for c in short)})"
             )
-        else:
+        if on_boundary:
+            parts.append(
+                f"{len(on_boundary)} edge(s) are built hard against the boundary (0 m)"
+            )
+        recommendation = (
+            "; ".join(parts)
+            + f". Measured clear distances to the four plot edges: "
+            + f"{', '.join(f'{c:g} m' for c in clearances)}. This holds whichever edge is the "
+            "road frontage, since only one edge can be exempt. "
+        )
+        if on_boundary and adjacency:
+            recommendation += (
+                "The zero-clearance edge(s) may be covered by the certificate condition "
+                f"permitting construction adjacent to the neighbouring plot (\"{adjacency[0]}\") - "
+                "confirm that before treating them as breaches. "
+            )
+        if short:
+            recommendation += "The shortfall(s) above are not explained by that condition."
+        elif not adjacency:
             recommendation += "Reduce the building outline to the required setback."
 
+    # Headline "as designed" figure. A deliberately attached boundary is not the number to quote
+    # against a setback requirement when a genuine shortfall exists, so the tightest shortfall
+    # wins; with no shortfall (only boundary-attached edges) the tightest regulated edge stands.
+    observed = min(short) if short else (min(regulated) if regulated else None)
+
     annotated = design.annotated_setback_m
-    if annotated is not None and abs(annotated - min(regulated or clearances)) > 0.25:
+    if annotated is not None and observed is not None and abs(annotated - observed) > 0.25:
         recommendation = (
-            f"The SETBACK callouts read {annotated:g} m but the measured minimum regulated "
-            f"clearance is {min(regulated or clearances):g} m - the callout states a design "
-            "dimension, not the minimum clear setback. " + recommendation
+            f"The SETBACK callouts read {annotated:g} m but the building measures {observed:g} m "
+            "to the nearest regulated boundary - the callout states a design dimension, not the "
+            "minimum clear setback. " + recommendation
         ).strip()
 
     return RuleEvaluation(
@@ -270,17 +309,23 @@ def _setback_measured(
         page_id=None,
         evidence={
             "required_m": required,
-            "observed_m": min(regulated) if regulated else None,
+            "observed_m": observed,
+            # Per-edge figures for the view coverage was measured on, so the two rules' numbers
+            # can be reconciled; `binding_clearances_m` is the set the verdict actually used.
             "measured_clearances_m": [{"edge_length_m": e.length_m, "clearance_m": e.clearance_m}
                                       for e in site.edges],
+            "binding_clearances_m": clearances,
             "regulated_clearances_m": regulated,
             "frontage_exempt_clearance_m": clearances[0] if len(clearances) > 1 else None,
+            "edges_short_of_requirement_m": short,
+            "edges_built_on_boundary": len(on_boundary),
+            "views_measured": site.view_count,
             "annotated_setback_m": annotated,
             "setback_callouts": len(design.setbacks),
             "adjacency_conditions": adjacency,
             "method": "measured clear distance from the plot boundary to the building outline "
                       f"({site.plot_layer!r} layer, reconciled against the certificate by "
-                      f"{site.match_method})",
+                      f"{site.match_method}; tightest of {site.view_count} view(s))",
             "recommendation": recommendation,
         },
         confidence=_MEASURED_CONFIDENCE,

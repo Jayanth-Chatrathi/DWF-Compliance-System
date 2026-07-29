@@ -111,8 +111,47 @@ class TestMeasurement(unittest.TestCase):
 
         self.assertIsNone(site)
 
+    def test_every_view_is_measured_not_just_the_coverage_one(self) -> None:
+        """A setback binds on the tightest storey, which need not be the largest by area.
+
+        The second storey here is *narrower* (451 m² vs 526.5 m², so coverage keeps the first)
+        but sits 1 m from the bottom boundary instead of 2 m, so it is the binding case.
+        """
+        narrower = [(8000.0, 1000.0), (30000.0, 1000.0), (30000.0, 21500.0), (8000.0, 21500.0)]
+        semantic = _semantic([
+            _entity("plot-a", "plot", PLOT),
+            _entity("foot-a", "plot", FOOTPRINT),                                # 526.5 m², clearances 2/3
+            _entity("plot-b", "plot", [(x + 50000.0, y) for x, y in PLOT]),
+            _entity("foot-b", "plot", [(x + 50000.0, y) for x, y in narrower]),   # 451 m², clearance 1
+        ])
+        site = build_site_geometry(semantic, plot_area_sqm=PLOT_AREA_SQM)
+
+        self.assertEqual(len(site.view_clearances_m), 2)
+        # Coverage keeps the greatest extent...
+        self.assertAlmostEqual(site.built_up_area_sqm, FOOTPRINT_AREA_SQM, places=2)
+        self.assertEqual(sorted(site.clearances_m()), [0.0, 0.0, 2.0, 3.0])
+        # ...while the setback sees the tighter storey (1 m beats 2 m once the frontage is exempt).
+        self.assertEqual(site.binding_clearances_m(), [0.0, 0.0, 1.0, 8.0])
+
+    def test_binding_clearances_fall_back_to_the_measured_view(self) -> None:
+        """Older SiteGeometry values carry no per-view data; they must still evaluate."""
+        site = build_site_geometry(_default_semantic(), plot_area_sqm=PLOT_AREA_SQM)
+        site.view_clearances_m = []
+
+        self.assertEqual(site.binding_clearances_m(), sorted(site.clearances_m()))
+
+    def test_binding_clearances_is_empty_without_any_geometry(self) -> None:
+        from design.site_geometry import SiteGeometry
+
+        self.assertEqual(SiteGeometry().binding_clearances_m(), [])
+
     def test_largest_built_extent_across_views_is_used(self) -> None:
-        """A sheet redraws the plot per floor; coverage is measured on the largest (ground) one."""
+        """A sheet redraws the plot per floor; coverage is measured on the largest one.
+
+        Deliberately *not* "the ground floor": on the real sample the mezzanine outline beats the
+        ground floor by 0.64 m2, and the floor-plan titles all share one coordinate inside an
+        unplaced block, so a view cannot be tied to a storey.
+        """
         upper = [(6000.0, 4000.0), (30000.0, 4000.0), (30000.0, 21500.0), (6000.0, 21500.0)]
         semantic = _semantic([
             _entity("plot-a", "plot", PLOT),
