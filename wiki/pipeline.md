@@ -254,10 +254,26 @@ Net effect of the two fixes on the sample job: artifacts **3,082 MB → 301 MB (
     conditions permitting construction adjacent to a neighbouring plot are quoted in the
     recommendation but deliberately **not** applied automatically (matching requires both a proximity
     word and a boundary word: on the sample, matching either alone pulls in "…(QR Code attached)").
+    Breaches are *described* in two groups, though both still count toward the verdict: an edge at
+    zero clearance is built hard against the boundary — which the adjacency condition may expressly
+    permit — while an edge merely short of the requirement has no such reading. On the sample that
+    is **one** genuine shortfall (1.914 m against 3.0 m) plus **one** deliberately attached party
+    wall, not "two edges within 3 m" as the first implementation reported while simultaneously
+    quoting the condition permitting one of them. `observed_m` headlines the shortfall for the same
+    reason, falling back to the tightest regulated edge when there is no shortfall.
+    The clearances come from the view that constrains the building most, not the view coverage was
+    measured on: a setback binds on the tightest storey. On the sample the coverage view measures
+    1.93 m to one side while another storey measures 1.914 m.
   - `R-PLOT-COVERAGE` reports measured built-up area within the plot and the resulting percentage
     (518.64 m² of 645.00 m², 80.4% on the sample) instead of `NOT_APPLICABLE` / "built-up percentage
     not found in vector text". It stays informational — the coverage cap lives in the approved
-    area-requirements manual, not the plot conditions — but there is now a number to check.
+    area-requirements manual, not the plot conditions — but there is now a number to check. The
+    figure is the **greatest** built extent within the plot, deliberately not "the ground floor":
+    on the sample the mezzanine outline beats the ground floor by 0.64 m², and the drawing's
+    floor-plan titles (`GROUND FLOOR PLAN`, `MEZZANINE FLOOR PLAN`, …) all sit at one coordinate
+    inside an unplaced block, so a view cannot be tied to a storey spatially. Greatest-extent is the
+    right quantity regardless: a mezzanine that oversails the ground floor really does cover more
+    plot.
   - `R-PLOT-AREA-CORROBORATION` is new: does the drawing's plot boundary agree with the certificate's
     stated area and dimensions? It catches a failure mode nothing else here would — a DWG embeds the
     *neighbours'* certificates too (§0), so the OCR step can pair a design with the wrong one. On the

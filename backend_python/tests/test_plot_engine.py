@@ -53,8 +53,9 @@ def _rules(**overrides) -> PlanningRules:
     return rules
 
 
-def _site(clearances=(3.0, 0.0, 0.0, 1.93), **overrides) -> SiteGeometry:
+def _site(clearances=(3.0, 0.0, 0.0, 1.93), views=None, **overrides) -> SiteGeometry:
     lengths = [30.0, 21.5, 30.0, 21.5]
+    overrides.setdefault("view_clearances_m", list(views) if views else [list(clearances)])
     site = SiteGeometry(
         source="/jobs/x/dxf_semantic.json",
         plot_area_sqm=645.0,
@@ -115,15 +116,18 @@ class TestSetbackFromGeometry(unittest.TestCase):
             [{"edge_length_m": 30.0, "clearance_m": 3.0}, {"edge_length_m": 21.5, "clearance_m": 0.0},
              {"edge_length_m": 30.0, "clearance_m": 0.0}, {"edge_length_m": 21.5, "clearance_m": 1.93}],
         )
-        self.assertEqual(evaluation.evidence["observed_m"], 0.0)
+        # The headline figure is the genuine shortfall, not the boundary-attached edge -- see
+        # TestSetbackBreachDescription for why, and for the case where 0.0 *is* the right answer.
+        self.assertEqual(evaluation.evidence["observed_m"], 1.93)
         self.assertIn("6CC601", evaluation.provenance["design"])
 
     def test_a_zero_clearance_survives_into_the_observed_field(self) -> None:
         """`or`-chaining in the PDF renderer used to drop a measured 0.0 as falsy."""
-        evaluation = _find(evaluate_plot_compliance(_design(), _rules(), site=_site()), "R-PLOT-SETBACK")
+        site = _site(clearances=(0.0, 0.0, 3.5, 3.2))   # no shortfall, so observed really is 0.0
+        evaluation = _find(evaluate_plot_compliance(_design(), _rules(), site=site), "R-PLOT-SETBACK")
 
         self.assertIn("observed_m", evaluation.evidence)
-        self.assertIsNotNone(evaluation.evidence["observed_m"])
+        self.assertEqual(evaluation.evidence["observed_m"], 0.0)
 
     def test_disagreement_with_the_callouts_is_called_out(self) -> None:
         evaluation = _find(evaluate_plot_compliance(_design(), _rules(), site=_site()), "R-PLOT-SETBACK")
@@ -148,6 +152,81 @@ class TestSetbackFromGeometry(unittest.TestCase):
         evaluation = _find(evaluate_plot_compliance(_design(), rules, site=_site()), "R-PLOT-SETBACK")
 
         self.assertEqual(evaluation.evidence["adjacency_conditions"], [])
+
+
+class TestSetbackBreachDescription(unittest.TestCase):
+    """A party wall and a 1.1 m shortfall are both breaches, but they are not the same finding.
+
+    The engine used to report "2 plot edge(s) are within 3 m" while, in the same sentence,
+    quoting the certificate condition that permits one of them to be on the boundary.
+    """
+
+    def test_boundary_attached_and_short_edges_are_counted_separately(self) -> None:
+        evaluation = _find(evaluate_plot_compliance(_design(), _rules(), site=_site()), "R-PLOT-SETBACK")
+
+        self.assertEqual(evaluation.evidence["edges_short_of_requirement_m"], [1.93])
+        self.assertEqual(evaluation.evidence["edges_built_on_boundary"], 1)
+        self.assertIn("fall short of the required 3 m", evaluation.evidence["recommendation"])
+        self.assertIn("built hard against the boundary", evaluation.evidence["recommendation"])
+
+    def test_observed_reports_the_shortfall_not_the_party_wall(self) -> None:
+        """0 m against a boundary the certificate may permit is not the number to headline."""
+        evaluation = _find(evaluate_plot_compliance(_design(), _rules(), site=_site()), "R-PLOT-SETBACK")
+
+        self.assertEqual(evaluation.evidence["observed_m"], 1.93)
+
+    def test_a_boundary_edge_still_counts_toward_the_verdict(self) -> None:
+        """The exemption is a reviewer's call: nothing is auto-applied, only worded differently."""
+        site = _site(clearances=(0.0, 0.0, 3.5, 3.2))
+        evaluation = _find(evaluate_plot_compliance(_design(), _rules(), site=site), "R-PLOT-SETBACK")
+
+        self.assertEqual(evaluation.status, "FAILED")
+        self.assertEqual(evaluation.evidence["edges_short_of_requirement_m"], [])
+        self.assertEqual(evaluation.evidence["edges_built_on_boundary"], 1)
+        self.assertEqual(evaluation.evidence["observed_m"], 0.0)
+
+    def test_a_single_boundary_edge_is_absorbed_by_the_frontage_exemption(self) -> None:
+        site = _site(clearances=(0.0, 3.0, 3.5, 3.2))
+        evaluation = _find(evaluate_plot_compliance(_design(), _rules(), site=site), "R-PLOT-SETBACK")
+
+        self.assertEqual(evaluation.status, "PASSED")
+
+    def test_the_annotation_disagreement_note_quotes_the_shortfall(self) -> None:
+        evaluation = _find(evaluate_plot_compliance(_design(), _rules(), site=_site()), "R-PLOT-SETBACK")
+
+        self.assertIn("callouts read 3 m but the building measures 1.93 m", evaluation.evidence["recommendation"])
+
+
+class TestSetbackUsesTheBindingView(unittest.TestCase):
+    """Coverage picks the largest storey; a setback binds on the tightest one."""
+
+    VIEWS = [
+        [3.0, 0.0, 0.0, 3.0],      # roof
+        [3.0, 0.0, 0.0, 1.93],     # the view coverage was measured on
+        [3.187, 0.0, 0.0, 1.914],  # tighter storey - this must drive the verdict
+    ]
+
+    def test_tightest_view_drives_the_evaluation(self) -> None:
+        site = _site(clearances=(3.0, 0.0, 0.0, 1.93), views=self.VIEWS)
+        evaluation = _find(evaluate_plot_compliance(_design(), _rules(), site=site), "R-PLOT-SETBACK")
+
+        self.assertEqual(evaluation.evidence["binding_clearances_m"], [0.0, 0.0, 1.914, 3.187])
+        self.assertEqual(evaluation.evidence["observed_m"], 1.914)
+        self.assertEqual(evaluation.evidence["views_measured"], site.view_count)
+
+    def test_coverage_view_is_still_reported_for_reconciliation(self) -> None:
+        """Both numbers appear, so a reviewer can see which view produced which."""
+        site = _site(clearances=(3.0, 0.0, 0.0, 1.93), views=self.VIEWS)
+        evaluation = _find(evaluate_plot_compliance(_design(), _rules(), site=site), "R-PLOT-SETBACK")
+
+        self.assertEqual([e["clearance_m"] for e in evaluation.evidence["measured_clearances_m"]],
+                         [3.0, 0.0, 0.0, 1.93])
+
+    def test_a_pass_requires_every_view_to_pass(self) -> None:
+        site = _site(clearances=(3.2, 3.0, 0.0, 3.1), views=[[3.2, 3.0, 0.0, 3.1], [3.2, 1.0, 0.0, 3.1]])
+        evaluation = _find(evaluate_plot_compliance(_design(), _rules(), site=site), "R-PLOT-SETBACK")
+
+        self.assertEqual(evaluation.status, "FAILED")
 
 
 class TestSetbackFallback(unittest.TestCase):
