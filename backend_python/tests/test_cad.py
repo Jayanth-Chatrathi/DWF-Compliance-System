@@ -198,12 +198,28 @@ class TestEntityClassifier(unittest.TestCase):
 
 class TestTopology(unittest.TestCase):
     def _wall_dict(self, eid, start, end):
+        """Exactly what cad.entities.Wall.to_dict() emits: start/end at the top level.
+
+        This fixture used to emit `geometry: {...}` *as well*, which is a shape nothing in the
+        pipeline produces. analyse_topology read only the nested form, so production silently
+        defaulted every wall to a zero-length segment at the origin while these tests passed.
+        Points are 3D here for the same reason -- that is what the parser emits.
+        """
         return {
             "entity_id": eid,
             "type": "WALL",
-            "start": start, "end": end,
-            "geometry": {"start": start, "end": end},
+            "start": [start[0], start[1], 0.0],
+            "end": [end[0], end[1], 0.0],
         }
+
+    def _square(self):
+        """Four walls forming a closed 1m square: 4 shared corners, 4 perpendicular pairs."""
+        return [
+            self._wall_dict("w1", [0, 0], [1000, 0]),
+            self._wall_dict("w2", [1000, 0], [1000, 1000]),
+            self._wall_dict("w3", [1000, 1000], [0, 1000]),
+            self._wall_dict("w4", [0, 1000], [0, 0]),
+        ]
 
     def test_connected_walls_detected(self):
         walls = [
@@ -228,6 +244,84 @@ class TestTopology(unittest.TestCase):
         ]
         report = analyse_topology(walls)
         self.assertGreater(report.perpendicular_wall_count, 0)
+
+    def test_only_walls_that_touch_are_connected(self):
+        """The regression that matters: every pair used to come back "connected".
+
+        A closed square has 4 shared corners out of C(4,2)=6 pairs. The two opposite-wall
+        pairs (w1/w3, w2/w4) are 1m apart and must not be reported as connected -- they used
+        to be, because every wall had collapsed onto the origin.
+        """
+        report = analyse_topology(self._square())
+        connected = {(r.entity_id_a, r.entity_id_b)
+                     for r in report.wall_relationships if r.relationship == "connected"}
+
+        self.assertEqual(report.connected_wall_count, 4)
+        self.assertEqual(report.perpendicular_wall_count, 4)
+        self.assertNotIn(("w1", "w3"), connected)
+        self.assertNotIn(("w2", "w4"), connected)
+
+    def test_parallel_detection_is_proximity_bounded(self):
+        """Parallel/perpendicular are only evaluated within nearby_distance, by design.
+
+        Without that cutoff an orthogonal building reports every wall parallel to every other
+        wall on every floor (see analyse_topology's docstring). The square's opposite walls are
+        1m apart against a 500mm default, so they are not candidates; halve the square and they
+        are.
+        """
+        self.assertEqual(analyse_topology(self._square()).parallel_wall_count, 0)
+
+        tight = [
+            self._wall_dict("w1", [0, 0], [1000, 0]),
+            self._wall_dict("w2", [0, 300], [1000, 300]),
+        ]
+        self.assertEqual(analyse_topology(tight).parallel_wall_count, 1)
+
+    def test_three_dimensional_points_are_handled(self):
+        """Wall points are [x, y, z]; the endpoint index unpacks two ordinates and used to raise."""
+        report = analyse_topology(self._square())  # the fixture is 3D
+
+        self.assertGreater(report.connected_wall_count, 0)
+
+    def test_endpoint_gaps_are_reported_as_openings(self):
+        """This loop never executed before: the origin-default emptied its input entirely.
+
+        The detection window is (SNAP_TOLERANCE*2, SNAP_TOLERANCE*30] = (4, 60] drawing units;
+        anything tighter is a shared endpoint and anything wider is not a near-miss.
+        """
+        walls = [
+            self._wall_dict("w1", [0, 0], [1000, 0]),
+            self._wall_dict("w2", [1040, 0], [2000, 0]),   # 40-unit gap, inside the window
+        ]
+        report = analyse_topology(walls)
+
+        self.assertEqual(len(report.opening_candidates), 1)
+        self.assertAlmostEqual(report.opening_candidates[0]["gap_distance"], 40.0, places=3)
+        self.assertEqual(report.connected_wall_count, 0)
+
+    def test_walls_without_usable_geometry_are_dropped_not_defaulted(self):
+        """Defaulting a bad wall to [0,0] is what made everything collinear at the origin."""
+        walls = self._square() + [
+            {"entity_id": "bad1", "type": "WALL"},
+            {"entity_id": "bad2", "type": "WALL", "start": None, "end": [1, 2, 3]},
+        ]
+        report = analyse_topology(walls)
+        touched = {r.entity_id_a for r in report.wall_relationships} | {
+            r.entity_id_b for r in report.wall_relationships}
+
+        self.assertEqual(report.connected_wall_count, 4)
+        self.assertNotIn("bad1", touched)
+        self.assertNotIn("bad2", touched)
+
+    def test_nested_geometry_shape_is_still_accepted(self):
+        """Raw normalized entities nest start/end under `geometry`; both shapes must work."""
+        walls = [
+            {"entity_id": "w1", "geometry": {"start": [0, 0], "end": [1000, 0]}},
+            {"entity_id": "w2", "geometry": {"start": [1000, 0], "end": [1000, 800]}},
+        ]
+        report = analyse_topology(walls)
+
+        self.assertEqual(report.connected_wall_count, 1)
 
 
 # ── knowledge builder end-to-end ───────────────────────────────────────────────

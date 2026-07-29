@@ -24,10 +24,44 @@ PARALLEL_ANGLE_TOL_DEG  = 5.0    # degrees within which two lines are "parallel"
 PERP_ANGLE_TOL_DEG      = 5.0    # degrees within which two lines are "perpendicular"
 
 
-def _wall_angle(geo: Dict[str, Any]) -> Optional[float]:
-    """Angle in degrees [0,180) of a line geometry, or None if zero-length."""
-    start = geo.get("start", [0.0, 0.0])
-    end   = geo.get("end",   [0.0, 0.0])
+Point = List[float]
+
+
+def _xy(point: Any) -> Optional[Point]:
+    """First two ordinates of a point, or None if it is not a usable point.
+
+    Wall geometry carries `[x, y, z]`, but every comparison in this module is planar and
+    `spatial.bounds.bounds_from_point` unpacks exactly two ordinates -- passing a 3D point
+    through raises. Truncating here rather than loosening `bounds_from_point` keeps that
+    function's 2-tuple contract honest for its other callers.
+    """
+    if not isinstance(point, (list, tuple)) or len(point) < 2:
+        return None
+    try:
+        return [float(point[0]), float(point[1])]
+    except (TypeError, ValueError):
+        return None
+
+
+def _wall_endpoints(wall: Dict[str, Any]) -> Tuple[Optional[Point], Optional[Point]]:
+    """(start, end) of a wall dict, accepting either shape a wall is produced in.
+
+    `cad.entities.Wall.to_dict()` -- what `cad/knowledge.py` actually passes -- puts `start`
+    and `end` at the top level, while a raw normalized entity nests them under `geometry`.
+    Reading only the nested form silently defaulted *every* wall to a zero-length segment at
+    the origin, which made every wall pair "connected" (C(4977,2) = 12,382,776 relationships,
+    2.1 GB, on the sample drawing) while reporting zero parallel, zero perpendicular and zero
+    opening candidates. Accepting both shapes is what makes the analysis run on real geometry.
+    """
+    geo = wall.get("geometry")
+    source = geo if isinstance(geo, dict) and ("start" in geo or "end" in geo) else wall
+    return _xy(source.get("start")), _xy(source.get("end"))
+
+
+def _wall_angle(start: Optional[Point], end: Optional[Point]) -> Optional[float]:
+    """Angle in degrees [0,180) of a wall segment, or None if zero-length/unusable."""
+    if start is None or end is None:
+        return None
     dx = end[0] - start[0]
     dy = end[1] - start[1]
     if dx == 0 and dy == 0:
@@ -117,21 +151,23 @@ def analyse_topology(
     relationships: List[WallRelationship] = []
     opening_candidates: List[Dict[str, Any]] = []
 
-    # Gather angles for all walls
+    # Resolve every wall's endpoints once, in whichever shape they arrived in. A wall whose
+    # geometry cannot be read is dropped rather than defaulted to the origin: defaulting is
+    # what collapsed the entire analysis onto one point (see _wall_endpoints).
+    endpoints: Dict[str, Tuple[Point, Point]] = {}
     angles: Dict[str, Optional[float]] = {}
     for w in wall_entities:
         eid = w.get("entity_id", "")
-        angles[eid] = _wall_angle(w.get("geometry") or {})
+        start, end = _wall_endpoints(w)
+        if start is None or end is None:
+            continue
+        endpoints[eid] = (start, end)
+        angles[eid] = _wall_angle(start, end)
 
-    n = len(wall_entities)
-    id_to_entity = {w.get("entity_id", ""): w for w in wall_entities}
+    n = len(endpoints)
     wall_index = SpatialIndex(cell_size=max(16.0, nearby_distance / 2.0))
     wall_bounds: Dict[str, Bounds] = {}
-    for w in wall_entities:
-        eid = w.get("entity_id", "")
-        geo = w.get("geometry") or {}
-        s = geo.get("start", [0.0, 0.0])
-        e = geo.get("end", [0.0, 0.0])
+    for eid, (s, e) in endpoints.items():
         bounds = Bounds(min(s[0], e[0]), min(s[1], e[1]), max(s[0], e[0]), max(s[1], e[1]))
         wall_bounds[eid] = bounds
         wall_index.insert(eid, bounds)
@@ -140,9 +176,9 @@ def analyse_topology(
     seen_wall_pairs: Set[Tuple[str, str]] = set()
     for ei in wall_entities:
         eid_i = ei.get("entity_id", "")
-        gi = ei.get("geometry") or {}
-        si = gi.get("start", [0.0, 0.0])
-        ei_end = gi.get("end", [0.0, 0.0])
+        if eid_i not in endpoints:
+            continue
+        si, ei_end = endpoints[eid_i]
         ai = angles.get(eid_i)
 
         query_bounds = wall_bounds[eid_i].expanded(max(tolerance, nearby_distance))
@@ -154,10 +190,7 @@ def analyse_topology(
                 continue
             seen_wall_pairs.add(pair_key)
 
-            ej = id_to_entity[eid_j]
-            gj = ej.get("geometry") or {}
-            sj = gj.get("start", [0.0, 0.0])
-            ej_end = gj.get("end", [0.0, 0.0])
+            sj, ej_end = endpoints[eid_j]
 
             connected = (
                 _snapped(si, sj, tolerance)
@@ -192,15 +225,19 @@ def analyse_topology(
         pair_heartbeat.tick()
     pair_heartbeat.finish()
 
-    # Detect near-miss endpoints as opening candidates
-    all_endpoints: List[Tuple[str, str, List[float]]] = []
+    # Detect near-miss endpoints as opening candidates. This loop had never executed on real
+    # data: with every wall defaulted to the origin the old `pt != [0.0, 0.0]` guard discarded
+    # all of them, so `opening_candidates` was always empty and the 3D-point crash below it
+    # (bounds_from_point unpacks two ordinates) stayed hidden. Endpoints are resolved through
+    # `endpoints` now, so they are planar and a wall legitimately at the origin is kept.
+    all_endpoints: List[Tuple[str, str, Point]] = []
     for w in wall_entities:
         eid = w.get("entity_id", "")
-        geo = w.get("geometry") or {}
-        for key in ("start", "end"):
-            pt = geo.get(key)
-            if pt and pt != [0.0, 0.0]:
-                all_endpoints.append((eid, key, pt))
+        if eid not in endpoints:
+            continue
+        start, end = endpoints[eid]
+        all_endpoints.append((eid, "start", start))
+        all_endpoints.append((eid, "end", end))
 
     opening_tol_min = tolerance * 2
     opening_tol_max = tolerance * 30

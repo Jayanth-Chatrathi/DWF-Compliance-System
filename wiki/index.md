@@ -7,7 +7,45 @@ sources: []
 
 Synthesized project knowledge base for DWF-Compliance-System. Start here each session.
 
-**Latest, as of 2026-07-28 (git `7c2cf85`, GitHub issue #8): account persistence is now org-scoped,
+**Latest, as of 2026-07-29 (branch `feature/geometry-backed-compliance`): the compliance report uses
+the extraction pipeline's geometry for the first time, and the sample plot's setback rule flips from
+PASSED to FAILED as a result.** Until now *none* of `process_dwg.py`'s output reached the report —
+the LangGraph flow re-read the DWG from scratch and every finding came from text annotations plus
+certificate OCR, while `relation_graph.json` and the knowledge/spatial models were read by nothing
+but a download button. A new `measure_site` node (`design/site_geometry.py`) reads `dxf_semantic.json`
+out of the extraction job dir, finds the plot boundary and the building outline, and reconciles the
+plot against the certificate's own stated area/dimensions before trusting it. `R-PLOT-SETBACK` and
+`R-PLOT-COVERAGE` are now measured at 0.85 confidence, and a new 8th rule
+`R-PLOT-AREA-CORROBORATION` cross-checks drawing against certificate (which matters because a DWG
+embeds the *neighbours'* certificates too, so OCR can pair the wrong one). **The substantive change:
+the 24 SETBACK callouts are modally 3 m and the old rule passed, but the measured clear distances to
+the four plot edges are 3.000 / 0.000 / 0.000 / 1.930 m against a required 3.0 m — a callout states a
+design dimension, not the minimum clear setback.** Coverage went from `NOT_APPLICABLE` to a measured
+518.64 m² of 645.00 m² (80.4%). Every rule falls back to the previous annotation-derived behaviour
+when the geometry is absent or cannot be reconciled, so the report degrades in confidence, not
+correctness. **Two upstream blockers were measured, not assumed, and stop this going further:**
+`compliance/engine.py`'s egress rules must stay disabled (501 evaluations / 255 FAILED on a real job,
+essentially all artifacts of door *symbol* primitives and empty room→door attribution), and room
+labels cannot be joined to room geometry at all (all 2,748 `cad_model.json` text positions are
+`[0,0]`, `entity_registry.json` has no text, and zero of 13 tenancy labels fall inside any of the 102
+detected room polygons). Suite **243 passed / 1 skipped**, up from 179. See [[pipeline]] §0 and §4,
+and [[project-status]] for the dependency order for going further.
+
+**Also 2026-07-29: a wasted-work audit found `cad_model.json` was 2.8 GB, 2.1 GB of it one wrong
+array, and cut the extraction pipeline from 137 s to 28 s.** `topology.wall_relationships` held
+12,382,776 entries — exactly C(4977,2), every wall paired with every other, all recorded
+`"connected"` — because `cad/topology.py` read `w["geometry"]["start"]` while `Wall.to_dict()` emits
+`start` at the top level, collapsing every wall onto the origin. A second bug sat underneath it
+(wall points are 3D, `bounds_from_point` unpacks two ordinates), so opening detection had never run
+at all; the test fixture masked both by emitting *two* dict shapes, one of which nothing produces.
+Both fixed, plus RAG ingestion parsing all 2,831 MB of `cad_model.json` to use 0.63 MB of it — now
+served from a ~10 KB digest. Measured: artifacts **3,082 MB → 301 MB**, and topology now reports
+real values (87,666 connected / 16,697 parallel / 22,601 perpendicular / 2,511 openings) with the
+compliance output unchanged. Known dead weight deliberately left, with reasons: `relation_graph.json`
+(191 MB, no reader), `spatial_debug.json` (holds the only copy of the room polygons — fold it in,
+don't delete), `knowledge_graph.json` (duplicate). See [[pipeline]] §3.
+
+**As of 2026-07-28 (git `7c2cf85`, GitHub issue #8): account persistence is now org-scoped,
 not user-scoped, and a real BCNF violation got fixed along the way.** `dwf_jobs`/`dwf_chat_messages`
 previously only ever scoped data to the uploading `user_id` — a teammate's scan was invisible to
 anyone else at the same firm, and `POST /chat/{job_id}` had no ownership check at all. PR #6's

@@ -150,15 +150,22 @@ class JobChunker:
             evidence = finding.get("evidence") or {}
             confidence = float(finding.get("confidence") or 0.0)
 
-            measured = evidence.get("measured")
-            required = evidence.get("required")
+            # Two evidence conventions, because two engines emit this shape (see
+            # compliance/plot_engine.py's docstring): engine.py's egress rules carry bare
+            # `measured`/`required` in millimetres, while plot_engine.py's municipal rules carry
+            # `observed_m`/`required_m` in metres. Reading only the first left every measured
+            # plot finding — the setback distance, the coverage percentage — out of the chunk
+            # text, so the chat assistant could not quote a number the report had.
             reason = evidence.get("reason")
-            if measured is not None and required is not None:
-                detail = f" Measured {measured}mm, required {required}mm."
+            detail = ""
+            if evidence.get("measured") is not None and evidence.get("required") is not None:
+                detail = f" Measured {evidence['measured']}mm, required {evidence['required']}mm."
+            elif evidence.get("observed_m") is not None and evidence.get("required_m") is not None:
+                detail = f" Measured {evidence['observed_m']}m, required {evidence['required_m']}m."
+            elif evidence.get("observed_pct") is not None:
+                detail = f" Measured {evidence['observed_pct']}%."
             elif reason:
                 detail = f" Reason: {reason}."
-            else:
-                detail = ""
 
             page_clause = f" on page {page_id}" if page_id else ""
             chunks.append(Chunk(
@@ -202,18 +209,48 @@ class JobChunker:
 
     # ── cad_model.json ────────────────────────────────────────────────────────
 
-    def _chunk_cad_model(self) -> List[Chunk]:
+    def _cad_documents(self) -> List[Dict[str, Any]]:
+        """Per-document layer names and text labels, from the cheapest source available.
+
+        Only two fields of cad_model.json are used here, and on a real job they are 0.63 MB of
+        a 2,831 MB file - parsing the whole thing cost 13.7s and a multi-gigabyte memory spike
+        per ingest. process_dwg.py now writes the same fields into cad_model_summary.json,
+        which is a few hundred KB. Jobs processed before that still fall back to the full file
+        so re-ingesting an old job keeps working.
+        """
+        summary = self._load("cad_model_summary.json")
+        documents = (summary or {}).get("documents")
+        if isinstance(documents, list) and documents:
+            return [
+                {"layer_names": d.get("layer_names") or [], "texts": d.get("text_labels") or []}
+                for d in documents
+                if isinstance(d, dict)
+            ]
+
         data = self._load("cad_model.json")
         if not data:
             return []
+        out: List[Dict[str, Any]] = []
+        for doc in data.get("documents") or []:
+            texts: List[str] = []
+            for label in doc.get("text_labels") or []:
+                content = str(
+                    label.get("text_content") or label.get("text") or label.get("content") or ""
+                ).strip()
+                if content:
+                    texts.append(content)
+            out.append({
+                "layer_names": list((doc.get("layer_table") or {}).keys()),
+                "texts": list(dict.fromkeys(texts)),
+            })
+        return out
 
+    def _chunk_cad_model(self) -> List[Chunk]:
         chunks: List[Chunk] = []
 
-        for doc in data.get("documents") or []:
-            # Layer summary
-            layer_table = doc.get("layer_table") or {}
-            if layer_table:
-                names = list(layer_table.keys())
+        for doc in self._cad_documents():
+            names = doc["layer_names"]
+            if names:
                 chunks.append(Chunk(
                     text=(
                         f"Drawing layers: {', '.join(names[:30])}. "
@@ -223,29 +260,16 @@ class JobChunker:
                 ))
 
             # Text labels (actual DXF text — room names, annotations, etc.)
-            text_labels = doc.get("text_labels") or []
-            if text_labels:
-                texts: List[str] = []
-                for label in text_labels:
-                    content = str(
-                        label.get("text_content")
-                        or label.get("text")
-                        or label.get("content")
-                        or ""
-                    ).strip()
-                    if content:
-                        texts.append(content)
-
-                unique = list(dict.fromkeys(texts))
-                if unique:
-                    chunks.append(Chunk(
-                        text=(
-                            f"Text labels in drawing: "
-                            f"{', '.join(repr(t) for t in unique[:40])}. "
-                            f"Total {len(unique)} unique label(s)."
-                        ),
-                        metadata=self._meta("text_labels"),
-                    ))
+            unique = list(dict.fromkeys(doc["texts"]))
+            if unique:
+                chunks.append(Chunk(
+                    text=(
+                        f"Text labels in drawing: "
+                        f"{', '.join(repr(t) for t in unique[:40])}. "
+                        f"Total {len(unique)} unique label(s)."
+                    ),
+                    metadata=self._meta("text_labels"),
+                ))
 
         return chunks
 

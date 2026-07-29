@@ -2,8 +2,9 @@
 
 `process_dwg` runs with skip_compliance=True (its engine answers a different question), so the
 municipal report comes from the LangGraph flow. This module covers the wiring around that call:
-it must not clobber `process_dwg`'s artifacts, must not fail a good extraction, and must land the
-report where the DB/UI already look for it.
+it must not clobber `process_dwg`'s artifacts, must not fail a good extraction, must land the
+report where the DB/UI already look for it, and must hand the flow the extraction directory so
+the setback and coverage rules can be measured from the drawing's own plot geometry.
 
 Skipped unless the API's own dependencies are installed, since `backend_python/`'s suite otherwise
 has no reason to import `api/`.
@@ -50,10 +51,12 @@ class TestComplianceFlowWiring(unittest.TestCase):
         self._patch.stop()
         self._tmp.cleanup()
 
-    def _fake_flow(self, report_summary=None):
+    def _fake_flow(self, report_summary=None, *, write_site_geometry=False, calls=None):
         """Stand-in for flow.run_flow that writes the artifacts into the job_dir it is given."""
 
         def run_flow(input_path, job_dir=None, backend="cache", **kw):
+            if calls is not None:
+                calls.append({"input_path": input_path, "job_dir": job_dir, "backend": backend, **kw})
             d = Path(job_dir)
             d.mkdir(parents=True, exist_ok=True)
             (d / "compliance_report.json").write_text(
@@ -61,6 +64,8 @@ class TestComplianceFlowWiring(unittest.TestCase):
             )
             (d / "compliance_report.pdf").write_bytes(b"%PDF-1.4 fake")
             (d / "run_manifest.json").write_text(json.dumps({"owner": "flow"}), encoding="utf-8")
+            if write_site_geometry:
+                (d / "site_geometry.json").write_text(json.dumps({"plot_area_sqm": 645.0}), encoding="utf-8")
             return {"report": mock.Mock(summary=report_summary or {"verdict": "CONDITIONAL"})}
 
         return run_flow
@@ -110,6 +115,31 @@ class TestComplianceFlowWiring(unittest.TestCase):
                 self.routes._run_compliance_flow(self.job_id, self.job_dir, self.job_dir / "input.dwg")
         self.assertFalse((self.job_dir / "compliance_report.json").exists())
 
+    def test_extraction_dir_is_handed_to_the_flow(self) -> None:
+        """process_dwg has finished by now, so its artifacts are what back the measured rules."""
+        calls = []
+        with self._install_flow(self._fake_flow(calls=calls)):
+            self.routes._run_compliance_flow(self.job_id, self.job_dir, self.job_dir / "input.dwg")
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(Path(calls[0]["extraction_dir"]), self.job_dir)
+        # ...and it is not the directory the flow writes into, or it would clobber the extraction.
+        self.assertNotEqual(Path(calls[0]["job_dir"]), self.job_dir)
+
+    def test_site_geometry_is_copied_up_when_the_flow_measured_one(self) -> None:
+        with self._install_flow(self._fake_flow(write_site_geometry=True)):
+            self.routes._run_compliance_flow(self.job_id, self.job_dir, self.job_dir / "input.dwg")
+
+        self.assertTrue((self.job_dir / "site_geometry.json").exists())
+
+    def test_absent_site_geometry_is_not_an_error(self) -> None:
+        """No reconcilable plot geometry is a normal outcome, not a failed report."""
+        with self._install_flow(self._fake_flow(write_site_geometry=False)):
+            self.routes._run_compliance_flow(self.job_id, self.job_dir, self.job_dir / "input.dwg")
+
+        self.assertFalse((self.job_dir / "site_geometry.json").exists())
+        self.assertTrue((self.job_dir / "compliance_report.json").exists())
+
     def test_verdict_is_surfaced_as_an_event(self) -> None:
         with self._install_flow(self._fake_flow({"verdict": "COMPLIANT", "passed": 7})):
             self.routes._run_compliance_flow(self.job_id, self.job_dir, self.job_dir / "input.dwg")
@@ -126,6 +156,12 @@ class TestArtifactExposure(unittest.TestCase):
 
         self.assertEqual(routes._RAW_ARTIFACTS["compliance_report"], "compliance_report.json")
         self.assertEqual(routes._RAW_ARTIFACTS["compliance_report_pdf"], "compliance_report.pdf")
+
+    def test_measured_geometry_behind_the_findings_is_downloadable(self) -> None:
+        """The report asserts a measured setback; the polygons behind it must be auditable."""
+        from api import routes
+
+        self.assertEqual(routes._RAW_ARTIFACTS["site_geometry"], "site_geometry.json")
 
     def test_pdf_is_not_served_as_json(self) -> None:
         """A PDF served as application/json downloads as an unopenable file."""

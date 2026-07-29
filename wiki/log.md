@@ -610,3 +610,138 @@ Left `flow/graph.py`'s `read_drawing`/`parse_design` sequential as-is; its own d
 documents this as a known, deliberately-not-taken parallelization opportunity (kept sequential for
 deterministic ordering), and it's a much smaller win than the OCR loop. Updated `wiki/pipeline.md`
 section 0 with a new "Concurrency, added 2026-07-28" paragraph.
+
+## [2026-07-29] ingest | Geometry-backed plot compliance: the extraction pipeline finally reaches the report
+
+Prompted by "make the municipal compliance report actually use the extraction pipeline's geometry
+outputs — right now it ignores all of them." Confirmed the premise first: `_run_pipeline` runs
+`process_dwg` with `skip_compliance=True` and then the LangGraph flow, and the flow re-read the DWG
+from scratch, so every finding came from text annotations plus certificate OCR. Nothing read
+`relation_graph.json` except a download button and the raw-artifact route. The flow was never given
+the job dir, even though `process_dwg` finishes first and leaves every artifact on disk.
+
+Before designing, measured what the geometry could actually support, because the obvious plan —
+re-enable `compliance/engine.py` and merge both reports — turned out to be actively harmful. Run
+against job `c2d1b079`'s real `building_knowledge_model.json` it produces **501 evaluations, 255
+FAILED**, essentially all spurious: `R-DOOR-MIN-WIDTH` fails 160 times because DOOR entities are
+individual primitives of door *symbols* (median bbox long side 76.6 mm, 963 of them), 
+`R-EMERGENCY-EXIT-PRESENCE` fails 95 times because room→door attribution is empty (the spatial model
+warns 1515 of 2339 openings matched no wall), `R-ACCESSIBILITY-CLEARANCE` "passes" 199 times at the
+`99999.0` no-obstacles sentinel, and `R-CORRIDOR-MIN-WIDTH` is N/A because polygonized rooms have no
+labels. Merging that would flip CONDITIONAL to NON_COMPLIANT on fabricated failures. Also verified
+that room labels cannot be joined to room geometry at all today: `cad_model.json`'s 2,748 text labels
+all carry `position: [0, 0]` (the same entities have correct `insert` coordinates in
+`dxf_semantic.json`) and `entity_registry.json` contains no text; and point-in-polygon of all 13
+tenancy labels against all 102 room polygons yields zero hits, because the polygonizer finds slivers
+and toilet-sized faces rather than the 50–57 m² shops.
+
+What *is* solid is the plot layer. The sample drawing has a layer literally named `plot` holding 8
+copies of a 30.000 × 21.500 m = 645.00 m² rectangle — matching the certificate's `area_sqm: 645.0`
+and `dimensions_m {front: 30.0, side: 21.5}` exactly, from a completely independent source — plus 10
+building-outline polygons nested inside them. Built `design/site_geometry.py` to measure them
+(shapely, already a dependency), reconciling the plot polygon against the certificate before adopting
+it, and pairing it with the building outline by largest intersection area rather than strict
+containment: on this drawing the outline deliberately oversails the front boundary and touches two
+others, so strict containment finds nothing. Agreement across the 8 views is reported as a confidence
+signal (built-up area 499.5–518.64 m², a 3.7% spread).
+
+Wired it in as a new `measure_site` node between `extract_rules` and `evaluate` — after the rules,
+because the certificate is what the polygon is reconciled against — fed by a new optional
+`extraction_dir` on `run_flow`, passed as `job_dir` from `api/routes.py::_run_compliance_flow` and as
+`--extraction-dir` on the CLI. `warnings` stays single-writer so the DAG still needs no channel
+reducer; `measure_site`'s caveats are folded into the manifest from the `SiteGeometry` instead.
+
+Rule changes in `compliance/plot_engine.py`, all with the previous annotation path preserved as
+fallback: `R-PLOT-SETBACK` now reports measured clear distance per plot edge at 0.85 confidence,
+`R-PLOT-COVERAGE` reports measured built-up area and percentage, and a new 8th rule
+`R-PLOT-AREA-CORROBORATION` cross-checks the drawing against the certificate (which catches a real
+failure mode — a DWG embeds the neighbours' certificates too, so OCR can pair the wrong one).
+**The headline result: the setback rule flips from PASSED (0.6, "verify manually") to FAILED (0.85).**
+The 24 SETBACK callouts are modally 3 m, but measured clearances are 3.000 / 0.000 / 0.000 / 1.930 m
+against a required 3.0 m side/rear. Because the conditions exempt the road frontage and geometry
+cannot say which edge that is, the rule exempts the single most favourable edge and tests the rest —
+so the failure holds under every possible assignment. Per the user's decision, the certificate's
+"Adjacent to the neighboring plot" condition is quoted in the recommendation but not applied
+automatically; matching it requires both a proximity word and a boundary word, since matching either
+alone pulls in "…(QR Code attached)" and "matches the adjacent building in… architectural style".
+
+Also fixed two latent bugs this surfaced, both dropping numbers silently, both pre-existing and both
+only visible once there were real measurements to lose. `report/pdf.py` picked evidence values by
+`or`-chaining, which drops a measured clearance of `0.0` — exactly the finding most worth showing;
+replaced with a presence check. And `rag/chunker.py::_chunk_compliance` read only `engine.py`'s
+millimetre `measured`/`required` keys, so every `plot_engine.py` finding reached the retriever as a
+bare status with no number attached — the chat assistant could not quote a setback or coverage figure
+the report already had; it now also reads `observed_m`/`required_m` and `observed_pct`, covered by a
+new `tests/test_rag_chunker_compliance.py`. The PDF gains a "Measured from the drawing's geometry"
+block and a method note that distinguishes measured from annotation-derived findings.
+
+Verified end to end by running the real graph twice on job `c2d1b079`'s DWG: with `--extraction-dir`
+(NON_COMPLIANT, setback FAILED at 85%, coverage 80.41%, corroboration PASSED at 95%, writes
+`site_geometry.json`) and without (CONDITIONAL, unchanged 0.6-confidence behaviour, no
+`site_geometry.json`). Suite **231 passed / 1 skipped**, up from 179 — new
+`tests/test_site_geometry.py` (19), `tests/test_plot_engine.py` (22, the file did not exist before)
+and `tests/test_rag_chunker_compliance.py` (7), plus 4 flow-wiring tests.
+
+Updated `wiki/pipeline.md` (§0 `measure_site`, §4 rewritten with both engines, the geometry-backed
+rules, and the two measured blockers), `wiki/architecture.md` (job artifacts — `site_geometry.json`),
+`wiki/project-status.md` (new "Verified directly against code (2026-07-29)" section and a rewritten
+next-check section giving the dependency order for going further), and `wiki/index.md` (top banner).
+
+## [2026-07-29] lint | Wasted-work audit: cad_model.json was 2.8 GB, 2.1 GB of it a bug
+
+Prompted by "are there any useless processings done in the pipeline? anything which have no
+contribution to the compliance report?" Mapped every artifact to its actual readers and measured
+sizes and timings on job `c2d1b079` (7 MB DWG, 137.4 s recorded, ~3.0 GB of artifacts).
+
+The dominant finding was not a design choice but a bug. `cad_model.json` was **2,831 MB**, of which
+**2,148 MB (76%)** was `documents[].topology.wall_relationships` holding **12,382,776** entries —
+exactly C(4977,2), the complete pairwise matrix of the drawing's 4,977 walls — every one recorded as
+`"connected"` with evidence `"shared_endpoint"`. Root cause: `cad/entities.py`'s `Wall.to_dict()`
+emits `start`/`end` at the top level, while `cad/topology.py::analyse_topology` read
+`w.get("geometry")` then `geo.get("start", [0.0, 0.0])`. With no `geometry` key every wall collapsed
+to a zero-length segment at the origin, which explains all four observed symptoms simultaneously:
+every pair "connected" (`_snapped([0,0],[0,0])` is always true), the SpatialIndex broad-phase inert
+(every wall's bounds identical), `parallel_wall_count` and `perpendicular_wall_count` both 0 (a
+zero-length segment has no angle), and `opening_candidates` 0 (the `pt != [0.0, 0.0]` guard
+discarded every endpoint). Confirmed on a closed square: as production calls it, all 6 pairs come
+back "connected"; with the geometry key, the correct 4 connected + 4 perpendicular.
+
+Fixing the key alone crashes, which is why this survived: wall points are 3D `[x, y, z]` and
+`spatial.bounds.bounds_from_point` unpacks a 2-tuple, so the endpoint-gap loop had **never executed
+on real data** and raised the moment real points reached it. Fixed together — `_wall_endpoints`
+accepts either dict shape, `_xy` truncates to the plane (rather than loosening `bounds_from_point`,
+whose 2-tuple contract its other callers rely on), and walls with unreadable geometry are dropped
+instead of defaulted to the origin. `tests/test_cad.py`'s fixture had emitted *both* dict shapes
+with 2D points — a shape nothing in the pipeline produces — so the tests passed while production was
+broken; it now emits exactly `Wall.to_dict()`'s, in 3D, with regression tests for the all-pairs
+case, the 3D crash, opening detection, and dropped-vs-defaulted bad walls. Two of my first
+expectations there were wrong and the code was right: parallel/perpendicular detection is
+deliberately proximity-bounded at `nearby_distance` (500 units), and the opening window is
+`(SNAP_TOLERANCE*2, SNAP_TOLERANCE*30]` = (4, 60] units. Both are now asserted as documented
+behaviour rather than assumed away.
+
+Second fix: `rag/chunker.py` parsed all 2,831 MB of `cad_model.json` to read layer names and text
+labels — 0.63 MB, **0.022%** of the file — at 13.7 s and a multi-gigabyte memory spike per ingest.
+(There was a visible scar from this: `_LARGE_ARTIFACTS` in `api/routes.py` excludes `cad_model` from
+`extracted_info.json` because bundling it "could OOM the pipeline process" — the symptom was worked
+around, the 2.1 GB underneath never traced.) `process_dwg.py` now writes a `documents[]` digest
+(~10 KB) into the existing `cad_model_summary.json`, and the chunker prefers it, falling back to the
+full file for jobs processed before the digest existed. Verified byte-identical chunks either way,
+~1300x faster.
+
+Left in place and documented rather than removed: `relation_graph.json` (191 MB, 783,379 edges,
+15.4 s engine time) has no reader but the download button; `spatial_debug.json` (5.7 MB) has no
+reader and not even a download route, but is the only place the actual room polygon coordinates
+live — `building_spatial_model.json` keeps only boundary wall ids, centroid and area — so it should
+be folded into the spatial model rather than deleted, since the room-labelling work needs it;
+`knowledge_graph.json` is byte-identical to the copy already inside `building_knowledge_model.json`;
+and `evidence_records`, `line_groups`, `room_candidates` inside `cad_model.json` have no readers.
+
+Verified end to end with a real licensed run (`.env` loaded, so 20,230 entities, not Aspose's
+1,957-entity eval mode): artifacts **3,082 MB → 301 MB (90% smaller)**, `process_dwg` **137.4 s →
+28.3 s**, `cad_model.json` **2,831 MB → 51 MB**, topology now reporting 87,666 connected / 16,697
+parallel / 22,601 perpendicular / 2,511 openings — and the compliance flow re-run against the
+freshly generated artifacts produced an identical report. Suite **243 passed / 1 skipped** (up from
+231; `tests/test_rag_chunker_compliance.py` renamed to `tests/test_rag_chunker.py` now that it
+covers both halves of the chunker). Updated `wiki/pipeline.md` (new audit block at the end of
+section 3), `wiki/project-status.md`, and `wiki/index.md`.

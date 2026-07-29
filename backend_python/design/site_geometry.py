@@ -1,0 +1,397 @@
+"""Measure the plot and the building outline from the extraction pipeline's geometry.
+
+Why this module exists
+----------------------
+`annotations.py` reads what the drawing *says* (SETBACK callouts, AREA= labels). This module
+reads what the drawing *is*: the actual plot boundary polygon and the building outline drawn
+inside it, from `dxf_semantic.json` -- the first stage of `process_dwg.py`, which until now
+never reached the compliance report at all.
+
+That upgrades two rules from "the drawing claims 3 m" to "the drawing measures 3.000 m", which
+is not a cosmetic difference: on the sample submission the modal SETBACK callout is 3 m and the
+rule passed, while the measured clear distances to the four plot edges are 3.000 / 0.000 /
+0.000 / 1.930 m. A callout states design intent for one dimension; it is not the minimum clear
+setback, and only the geometry knows the difference.
+
+Why only the plot, and not rooms/doors/egress
+---------------------------------------------
+The rest of the extraction output is not yet trustworthy enough to carry a pass/fail:
+
+- `cad_model.json`'s DOOR entities are individual primitives of a door *symbol* (median bounding
+  box long side 76.6 mm on the sample, 963 of them for a couple of dozen real doors), not
+  openings, so a 900 mm door-width rule fails almost all of them for no real reason.
+- `building_spatial_model.json` reports 1515 of 2339 door/window entities attributed to no wall,
+  and its `spatial_containment` is empty for most rooms, so room->door counts cannot support an
+  exit-presence rule.
+- The polygonized rooms carry no labels (there is no text in `entity_registry.json` at all, and
+  `cad_model.json`'s text positions are all `[0, 0]`), and on the sample none of the 13 tenancy
+  labels falls inside any of the 102 room polygons -- the tenancies themselves are not among the
+  detected faces.
+
+The plot layer is different: it is a small number of clean closed polylines, and -- crucially --
+it can be *reconciled against the municipal certificate*, which independently states the plot
+area and dimensions. Geometry is only adopted here when it agrees with that certificate, so a
+wrong polygon fails closed to the annotation-derived path rather than silently replacing it.
+
+Units
+-----
+Every coordinate in `dxf_semantic.json` is millimetres: `dwg/parser.py` scales the raw drawing
+by `DWG_ASSUMED_UNIT` on load and records the result as `units.canonical_unit`. Everything this
+module returns is metres or square metres, converted once at the boundary, because
+`guidelines.models.PlanningRules` is in metres.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+LOGGER = logging.getLogger(__name__)
+
+# Layer names that conventionally carry the site/plot boundary. Used only as a last-resort
+# selector when the certificate states neither a plot area nor plot dimensions to match against.
+_PLOT_LAYER_TOKENS = ("plot", "site", "boundary")
+
+# A candidate is accepted as *the* plot when its area is within this fraction of the
+# certificate's, or its side lengths are within this fraction of the certificate's dimensions.
+# 2% absorbs drafting slop without admitting a differently-sized neighbouring plot.
+_AREA_TOLERANCE = 0.02
+_SIDE_TOLERANCE = 0.02
+
+# A building outline must occupy a plausible share of the plot, and must lie mostly inside it.
+# Not *entirely* inside: on the sample the outline deliberately oversails the front boundary
+# (the certificate permits a decorative projection) and touches two boundaries outright where
+# construction is attached to the neighbour, so strict containment finds nothing at all.
+_MIN_FOOTPRINT_SHARE = 0.05
+_MAX_FOOTPRINT_SHARE = 0.999
+_MIN_INSIDE_SHARE = 0.70
+
+# Ignore polygons smaller than this (mm^2). Drawing furniture and hatch fragments produce
+# thousands of sub-square-metre faces that can never be a plot or a building.
+_MIN_POLYGON_AREA_MM2 = 1_000.0
+
+_MM2_PER_M2 = 1_000_000.0
+_MM_PER_M = 1_000.0
+
+
+@dataclass
+class PlotEdge:
+    """One edge of the plot boundary and the building's clear distance from it."""
+
+    index: int
+    length_m: float
+    clearance_m: float
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class SiteGeometry:
+    """Measured plot/building geometry, reconciled against the municipal certificate."""
+
+    source: str = ""                                   # the dxf_semantic.json it was read from
+    plot_area_sqm: float = 0.0
+    plot_side_lengths_m: List[float] = field(default_factory=list)
+    plot_polygon_m: List[List[float]] = field(default_factory=list)
+
+    footprint_area_sqm: float = 0.0                    # the outline's own area
+    built_up_area_sqm: float = 0.0                     # the part of it inside the plot
+    coverage_pct: float = 0.0                          # built_up / plot
+    footprint_polygon_m: List[List[float]] = field(default_factory=list)
+
+    edges: List[PlotEdge] = field(default_factory=list)
+
+    # How the polygons were chosen, so a reviewer can find them in the drawing.
+    plot_layer: str = ""
+    plot_entity_id: str = ""
+    footprint_layer: str = ""
+    footprint_entity_id: str = ""
+    match_method: str = ""                             # certificate-area | certificate-dimensions | layer-name
+    corroborated: bool = False                         # did the certificate confirm the plot?
+
+    # A submission sheet draws the same plot once per view. Agreement between those views is the
+    # cheapest available confidence signal, so the spread is reported rather than hidden.
+    view_count: int = 0
+    built_up_spread_sqm: Tuple[float, float] = (0.0, 0.0)
+
+    warnings: List[str] = field(default_factory=list)
+
+    @property
+    def min_clearance_m(self) -> float:
+        return min((e.clearance_m for e in self.edges), default=0.0)
+
+    def clearances_m(self) -> List[float]:
+        return [e.clearance_m for e in self.edges]
+
+    def to_dict(self) -> Dict[str, Any]:
+        payload = asdict(self)
+        payload["edges"] = [e.to_dict() for e in self.edges]
+        payload["built_up_spread_sqm"] = list(self.built_up_spread_sqm)
+        return payload
+
+
+# --------------------------------------------------------------------------- entry point
+
+def read_site_geometry(
+    extraction_dir: "Path | str | None",
+    *,
+    plot_area_sqm: Optional[float] = None,
+    plot_dimensions_m: Optional[Sequence[float]] = None,
+) -> Optional[SiteGeometry]:
+    """Measure the plot and building outline from an extraction job directory.
+
+    `plot_area_sqm` / `plot_dimensions_m` come from the municipal certificate and are what the
+    candidate plot polygon is reconciled against. Returns None -- never raises and never guesses
+    -- when the directory, the artifact, shapely, or a defensible pair of polygons is missing;
+    every caller is expected to fall back to the annotation-derived path in that case.
+    """
+    if extraction_dir is None:
+        return None
+    semantic_path = Path(extraction_dir) / "dxf_semantic.json"
+    if not semantic_path.exists():
+        LOGGER.info("site geometry: no dxf_semantic.json under %s", extraction_dir)
+        return None
+
+    try:
+        payload = json.loads(semantic_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        LOGGER.warning("site geometry: %s is unreadable (%s)", semantic_path, exc)
+        return None
+
+    return build_site_geometry(
+        payload,
+        source=str(semantic_path),
+        plot_area_sqm=plot_area_sqm,
+        plot_dimensions_m=plot_dimensions_m,
+    )
+
+
+def build_site_geometry(
+    semantic: Dict[str, Any],
+    *,
+    source: str = "",
+    plot_area_sqm: Optional[float] = None,
+    plot_dimensions_m: Optional[Sequence[float]] = None,
+) -> Optional[SiteGeometry]:
+    """Pure form of `read_site_geometry`, taking an already-loaded dxf_semantic payload."""
+    try:
+        from shapely.geometry import LineString, Polygon
+    except ImportError:  # pragma: no cover - shapely is a hard requirement, this is belt & braces
+        LOGGER.warning("site geometry: shapely is not installed; skipping geometric measurement")
+        return None
+
+    warnings: List[str] = []
+    unit = str(((semantic.get("units") or {}).get("canonical_unit") or "")).upper()
+    if unit and unit != "MILLIMETERS":
+        # Everything below divides by 1000 to reach metres; a different canonical unit would
+        # silently scale every measurement, which is worse than declining to measure.
+        LOGGER.warning("site geometry: canonical_unit=%r is not MILLIMETERS; skipping", unit)
+        return None
+
+    candidates = _polygon_candidates(semantic, Polygon)
+    if not candidates:
+        return None
+
+    plots = _select_plot_candidates(candidates, plot_area_sqm, plot_dimensions_m)
+    if not plots:
+        LOGGER.info("site geometry: no plot boundary polygon could be reconciled")
+        return None
+    match_method, corroborated, plot_candidates = plots
+
+    pairings = _pair_footprints(plot_candidates, candidates)
+    if not pairings:
+        LOGGER.info("site geometry: plot boundary found (%s) but no building outline inside it", match_method)
+        return None
+
+    # The largest built extent inside the plot is the ground floor, which is what municipal
+    # coverage is measured on; upper floors and roof outlines are smaller. Sorting by entity id
+    # as the tie-break keeps repeated runs byte-identical.
+    pairings.sort(key=lambda p: (-p.inside_area, p.plot["id"], p.footprint["id"]))
+    best = pairings[0]
+    # Agreement is measured between *views*, so collapse each plot copy to its own best outline
+    # first. Comparing every pairing instead would read an unrelated polygon that merely happens
+    # to sit inside the plot as a disagreeing view.
+    per_view: Dict[str, float] = {}
+    for pairing in pairings:
+        key = pairing.plot["id"]
+        per_view[key] = max(per_view.get(key, 0.0), pairing.inside_area)
+    insides = sorted(per_view.values())
+
+    plot_poly = best.plot["poly"]
+    foot_poly = best.footprint["poly"]
+    ring = list(plot_poly.exterior.coords)[:-1]
+
+    edges: List[PlotEdge] = []
+    for i in range(len(ring)):
+        a, b = ring[i], ring[(i + 1) % len(ring)]
+        edge = LineString([a, b])
+        edges.append(PlotEdge(
+            index=i,
+            length_m=round(edge.length / _MM_PER_M, 3),
+            clearance_m=round(edge.distance(foot_poly) / _MM_PER_M, 3),
+        ))
+
+    if len(insides) > 1 and (max(insides) - min(insides)) / max(insides) > 0.10:
+        warnings.append(
+            "The building outline differs by more than 10% between the drawing's views; "
+            "the largest built extent was used. Verify the coverage figure against the area table."
+        )
+    if not corroborated:
+        warnings.append(
+            "The plot boundary was identified by layer name only - the certificate states neither "
+            "a plot area nor plot dimensions to reconcile it against. Verify the measured figures."
+        )
+
+    geometry = SiteGeometry(
+        source=source,
+        plot_area_sqm=round(plot_poly.area / _MM2_PER_M2, 2),
+        plot_side_lengths_m=[e.length_m for e in edges],
+        plot_polygon_m=_to_metres(ring),
+        footprint_area_sqm=round(foot_poly.area / _MM2_PER_M2, 2),
+        built_up_area_sqm=round(best.inside_area / _MM2_PER_M2, 2),
+        coverage_pct=round(100.0 * best.inside_area / plot_poly.area, 2),
+        footprint_polygon_m=_to_metres(list(foot_poly.exterior.coords)[:-1]),
+        edges=edges,
+        plot_layer=best.plot["layer"],
+        plot_entity_id=best.plot["id"],
+        footprint_layer=best.footprint["layer"],
+        footprint_entity_id=best.footprint["id"],
+        match_method=match_method,
+        corroborated=corroborated,
+        view_count=len({p.plot["id"] for p in pairings}),
+        built_up_spread_sqm=(round(min(insides) / _MM2_PER_M2, 2), round(max(insides) / _MM2_PER_M2, 2)),
+        warnings=warnings,
+    )
+    LOGGER.info(
+        "site geometry: plot %.2f m2 (%s), built-up %.2f m2, coverage %.1f%%, clearances %s",
+        geometry.plot_area_sqm, match_method, geometry.built_up_area_sqm,
+        geometry.coverage_pct, geometry.clearances_m(),
+    )
+    return geometry
+
+
+# --------------------------------------------------------------------------- selection
+
+@dataclass
+class _Pairing:
+    plot: Dict[str, Any]
+    footprint: Dict[str, Any]
+    inside_area: float
+
+
+def _polygon_candidates(semantic: Dict[str, Any], polygon_cls: Any) -> List[Dict[str, Any]]:
+    """Every closed polygon in the drawing, as shapely polygons keyed by layer and entity id."""
+    out: List[Dict[str, Any]] = []
+    for entity in semantic.get("entities") or []:
+        if not isinstance(entity, dict):
+            continue
+        geometry = entity.get("geometry")
+        if not isinstance(geometry, dict):
+            continue
+        raw = geometry.get("points") or geometry.get("vertices")
+        if not isinstance(raw, list):
+            continue
+        pts = [(float(p[0]), float(p[1])) for p in raw if isinstance(p, (list, tuple)) and len(p) >= 2]
+        if len(pts) >= 4 and pts[0] == pts[-1]:
+            pts = pts[:-1]
+        if len(pts) < 3:
+            continue
+        try:
+            poly = polygon_cls(pts)
+            if not poly.is_valid:
+                # Self-touching outlines are common in CAD; buffer(0) is shapely's standard repair.
+                poly = poly.buffer(0)
+            if poly.is_empty or poly.geom_type != "Polygon" or poly.area <= _MIN_POLYGON_AREA_MM2:
+                continue
+        except Exception:  # a malformed polyline must not abort the whole measurement
+            continue
+        out.append({
+            "poly": poly,
+            "layer": str(entity.get("layer") or ""),
+            "id": str(entity.get("entity_id") or ""),
+        })
+    # Deterministic order regardless of how the artifact was serialized.
+    out.sort(key=lambda c: (c["id"], c["layer"]))
+    return out
+
+
+def _select_plot_candidates(
+    candidates: Sequence[Dict[str, Any]],
+    plot_area_sqm: Optional[float],
+    plot_dimensions_m: Optional[Sequence[float]],
+) -> Optional[Tuple[str, bool, List[Dict[str, Any]]]]:
+    """Pick the polygons that are the plot boundary, preferring certificate corroboration.
+
+    Returns (match_method, corroborated, candidates). A submission sheet redraws the plot once
+    per view, so this deliberately returns *all* matching copies -- picking between them is the
+    footprint pairing's job.
+    """
+    if plot_area_sqm and plot_area_sqm > 0:
+        target = float(plot_area_sqm) * _MM2_PER_M2
+        matched = [c for c in candidates if abs(c["poly"].area - target) / target <= _AREA_TOLERANCE]
+        if matched:
+            return "certificate-area", True, matched
+
+    dims = [float(d) for d in (plot_dimensions_m or []) if isinstance(d, (int, float)) and d > 0]
+    if dims:
+        matched = [c for c in candidates if _sides_match(c["poly"], dims)]
+        if matched:
+            return "certificate-dimensions", True, matched
+
+    named = [c for c in candidates if any(tok in c["layer"].lower() for tok in _PLOT_LAYER_TOKENS)]
+    if named:
+        # Without a certificate figure the only defensible choice is the largest boundary-layer
+        # polygon: the plot contains everything drawn on it.
+        largest = max(c["poly"].area for c in named)
+        return "layer-name", False, [c for c in named if c["poly"].area >= largest * (1 - _AREA_TOLERANCE)]
+
+    return None
+
+
+def _sides_match(poly: Any, dims: Sequence[float]) -> bool:
+    """True when the polygon's side lengths cover every certificate dimension."""
+    ring = list(poly.exterior.coords)[:-1]
+    if len(ring) < 3:
+        return False
+    sides = [
+        math.dist(ring[i], ring[(i + 1) % len(ring)]) / _MM_PER_M
+        for i in range(len(ring))
+    ]
+    for want in dims:
+        if not any(abs(s - want) <= want * _SIDE_TOLERANCE for s in sides):
+            return False
+    return True
+
+
+def _pair_footprints(
+    plot_candidates: Sequence[Dict[str, Any]],
+    candidates: Sequence[Dict[str, Any]],
+) -> List[_Pairing]:
+    """Every (plot, building outline) pairing worth considering, with the built area inside."""
+    plot_ids = {c["id"] for c in plot_candidates}
+    pairings: List[_Pairing] = []
+    for plot in plot_candidates:
+        plot_area = plot["poly"].area
+        for cand in candidates:
+            if cand["id"] in plot_ids:
+                continue
+            area = cand["poly"].area
+            if not (plot_area * _MIN_FOOTPRINT_SHARE <= area <= plot_area * _MAX_FOOTPRINT_SHARE):
+                continue
+            try:
+                inside = plot["poly"].intersection(cand["poly"]).area
+            except Exception:
+                continue
+            if inside <= 0 or inside / area < _MIN_INSIDE_SHARE:
+                continue
+            pairings.append(_Pairing(plot=plot, footprint=cand, inside_area=inside))
+    return pairings
+
+
+def _to_metres(ring: Sequence[Sequence[float]]) -> List[List[float]]:
+    return [[round(x / _MM_PER_M, 3), round(y / _MM_PER_M, 3)] for x, y in ring]

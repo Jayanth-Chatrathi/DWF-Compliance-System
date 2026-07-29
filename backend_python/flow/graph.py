@@ -2,12 +2,19 @@
 
 The graph is a deterministic linear DAG:
 
-    START -> read_drawing -> parse_design -> extract_rules -> evaluate -> report -> END
+    START -> read_drawing -> parse_design -> extract_rules -> measure_site -> evaluate -> report -> END
 
 Input is a `.dwg` and nothing else. `read_drawing` extracts the embedded certificate rasters
 and `parse_design` reads the same DWG's vector/text layer in-process, so the two could run in
 parallel; they are ordered here for a fully deterministic, side-effect-clear run. Each node
 writes its artifact into the job dir.
+
+`measure_site` is the one node with an input from outside the drawing: `extraction_dir`, the
+directory `process_dwg.py` filled with extraction artifacts for the same file. It measures the
+plot boundary and building outline out of `dxf_semantic.json` and must run *after*
+`extract_rules`, because the certificate's plot area is what those polygons are reconciled
+against. It is entirely optional -- without it the flow behaves exactly as it did before, using
+annotation-derived setback and coverage.
 """
 
 from __future__ import annotations
@@ -20,7 +27,14 @@ from typing import Any, Dict, Optional
 
 from langgraph.graph import END, START, StateGraph
 
-from .nodes import evaluate_node, extract_rules_node, parse_design_node, read_drawing_node, report_node
+from .nodes import (
+    evaluate_node,
+    extract_rules_node,
+    measure_site_node,
+    parse_design_node,
+    read_drawing_node,
+    report_node,
+)
 from .state import FlowState
 
 LOGGER = logging.getLogger(__name__)
@@ -35,13 +49,15 @@ def build_graph():
     g.add_node("read_drawing", read_drawing_node)
     g.add_node("parse_design", parse_design_node)
     g.add_node("extract_rules", extract_rules_node)
+    g.add_node("measure_site", measure_site_node)
     g.add_node("evaluate", evaluate_node)
     g.add_node("report", report_node)
 
     g.add_edge(START, "read_drawing")
     g.add_edge("read_drawing", "parse_design")
     g.add_edge("parse_design", "extract_rules")
-    g.add_edge("extract_rules", "evaluate")
+    g.add_edge("extract_rules", "measure_site")
+    g.add_edge("measure_site", "evaluate")
     g.add_edge("evaluate", "report")
     g.add_edge("report", END)
     return g.compile()
@@ -62,14 +78,20 @@ def run_flow(
     job_dir: "Path | str | None" = None,
     cache_dir: "Path | str | None" = None,
     backend: str = "cache",
+    extraction_dir: "Path | str | None" = None,
 ) -> Dict[str, Any]:
     """Run the full compliance flow on a `.dwg` drawing and return the final state.
 
     Both the design and the municipal certificates come from the one DWG: no companion DWF, no
     format conversion, no third-party conversion service.
 
+    `extraction_dir` optionally points at `process_dwg.py`'s output for the same drawing, which
+    lets `measure_site` back the setback and coverage rules with measured geometry instead of
+    text callouts. Omitting it is fully supported and reproduces the previous behaviour.
+
     Writes extraction.json, design.json, rules.json, compliance_report.json,
-    compliance_report.pdf, and run_manifest.json into the job directory.
+    compliance_report.pdf, run_manifest.json -- and site_geometry.json when the plot geometry
+    reconciled -- into the job directory.
     """
     input_path = Path(input_path)
     if not input_path.exists():
@@ -90,6 +112,7 @@ def run_flow(
         "job_dir": str(job_dir),
         "cache_dir": str(cache_dir),
         "backend": backend,
+        "extraction_dir": str(extraction_dir) if extraction_dir else "",
     })
     _write_manifest(job_dir, input_path, final)
     return final
@@ -97,11 +120,15 @@ def run_flow(
 
 def _write_manifest(job_dir: Path, input_path: Path, final: Dict[str, Any]) -> None:
     report = final.get("report")
+    site = final.get("site")
     manifest: Dict[str, Any] = {
         "input": {"file": input_path.name, "sha256": _sha256(input_path)},
         "verdict": report.summary.get("verdict") if report else None,
         "summary": dict(report.summary) if report else {},
-        "warnings": final.get("warnings", []),
+        # measure_site keeps its caveats on the SiteGeometry rather than writing the shared
+        # `warnings` channel, so they are folded in here (see flow/nodes.py::measure_site_node).
+        "warnings": list(final.get("warnings", [])) + list(getattr(site, "warnings", []) or []),
+        "geometry_backed": site is not None,
         "artifacts": {},
     }
     for name, p in (final.get("artifacts") or {}).items():
