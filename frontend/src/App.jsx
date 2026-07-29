@@ -411,9 +411,10 @@ function App() {
             clearInterval(pollRef.current); pollRef.current = null;
             const data = await fetchSummary(uploaded.job_id);
             setResults({ job_id: uploaded.job_id, ...data });
-            if (emailOnComplete && data?.generated_files?.compliance_report_pdf) {
-              setAutoOpenEmailModal(true);
-            }
+            // Email feature disabled for demo - see FileUpload.jsx / EmailReportButton.jsx
+            // if (emailOnComplete && data?.generated_files?.compliance_report_pdf) {
+            //   setAutoOpenEmailModal(true);
+            // }
             const finalEvents = await fetchEvents(uploaded.job_id, 0);
             setEvents(finalEvents?.events || []);
             lastEventSeqRef.current = finalEvents?.events?.length ? finalEvents.events[finalEvents.events.length - 1].seq || 0 : 0;
@@ -460,8 +461,7 @@ function App() {
             onFileSelected={setSelectedFile}
             onUpload={handleUpload}
             disabled={busy}
-            emailOnComplete={emailOnComplete}
-            onEmailOnCompleteChange={setEmailOnComplete}
+            /* emailOnComplete/onEmailOnCompleteChange disabled for demo - see FileUpload.jsx */
           />
         </div>
         <div className="reveal-card" style={{ "--delay": "80ms" }}>

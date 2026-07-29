@@ -1,5 +1,6 @@
 import api from "../apiClient";
-import EmailReportButton from "./EmailReportButton";
+// Email feature disabled for demo - see EmailReportButton.jsx
+// import EmailReportButton from "./EmailReportButton";
 
 const FILE_LABELS = {
   dxf_semantic: "DXF Semantic",
@@ -62,12 +63,14 @@ function DownloadableFiles({ results, autoOpenEmail, onAutoOpenEmailHandled }) {
             <button type="button" className="tab" onClick={() => handleDownload(jobId, "compliance_report_pdf")}>
               Download
             </button>
+            {/* Email feature disabled for demo - see EmailReportButton.jsx
             <EmailReportButton
               jobId={jobId}
               filenameHint={jobId}
               autoOpen={autoOpenEmail}
               onAutoOpenHandled={onAutoOpenEmailHandled}
             />
+            */}
           </div>
         </div>
       )}
