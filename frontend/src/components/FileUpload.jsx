@@ -112,6 +112,8 @@ function FileUpload({ selectedFile, onFileSelected, onUpload, disabled, emailOnC
         />
       </div>
 
+      {/* Disabled for demo - "email me when ready" checkbox never actually triggers a server-side
+          send (see EmailReportButton), so hiding it until real email delivery is wired up.
       <label className="email-on-complete-check">
         <input
           type="checkbox"
@@ -121,6 +123,7 @@ function FileUpload({ selectedFile, onFileSelected, onUpload, disabled, emailOnC
         />
         <span>Email me the compliance report when it's ready</span>
       </label>
+      */}
 
       <div className="upload-footer">
         <span className="file-chip">

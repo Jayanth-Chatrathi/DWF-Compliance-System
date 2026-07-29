@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import api from "../apiClient";
-import EmailReportButton from "./EmailReportButton";
+// Email feature disabled for demo - see EmailReportButton.jsx
+// import EmailReportButton from "./EmailReportButton";
 
 function ScanDetail({ jobId, onBack }) {
   const [report, setReport] = useState({ loading: true, error: null, pdfUrl: null });
@@ -58,7 +59,9 @@ function ScanDetail({ jobId, onBack }) {
                 <button type="button" className="tab" onClick={downloadPdf}>
                   Download PDF
                 </button>
+                {/* Email feature disabled for demo - see EmailReportButton.jsx
                 <EmailReportButton jobId={jobId} />
+                */}
               </>
             )}
           </div>
