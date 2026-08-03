@@ -1,43 +1,100 @@
 # Backend Python
 
-## Primary Architecture (Current)
+## Primary Architecture (Current, DWG-only as of 2026-07-28)
 
-DWF -> CloudConvert API -> DXF -> ezdxf parser -> CAD entities -> CAD knowledge model -> compliance engine
+```
+DWG -> AsposeDwgParser (dwg/parser.py) -> normalized entities -> page segmentation (dwg/pages.py)
+    -> geometry normalization -> relation detection -> spatial model -> knowledge model
+    -> compliance report
+```
+
+There is no CloudConvert and no DXF conversion step in the live path — `dwg/parser.py` reads the
+`.dwg` file directly via `aspose-cad` (Aspose.CAD for Python) and produces the same normalized-entity
+contract `dxf/parser.py`'s `EzdxfParser` used to, so everything downstream is unchanged.
+
+A second, separate LangGraph pipeline (`flow/`, driven by `run_flow.py` and, on every upload, by
+`api/routes.py::_run_compliance_flow`) produces the municipal compliance PDF from the same DWG — see
+`wiki/pipeline.md` §0. `process_dwg.py` (the orchestrator below) and `flow/` both run per upload and
+are easy to confuse; see `wiki/architecture.md`'s top note.
 
 ## Directory Roles
 
-- conversion/
-  - Conversion interfaces and provider stubs for DWF -> DXF.
-  - Includes CloudConvert client interface scaffold (not implemented).
-- dxf/
-  - DXF parser interfaces, normalized entity models, layers, geometry, blocks.
-- pipeline/
-  - End-to-end orchestrator for conversion -> dxf parse -> CAD knowledge model.
-- cad/
-  - Core reusable CAD domain logic.
-  - Includes classifier, topology, spatial reasoning, evidence/provenance, relationship modeling.
-- build_cad_model.py
-  - Builds CAD knowledge model from normalized entity JSON input.
-- build_relationships.py
-  - Builds entity relationships and provenance traces from CAD model output.
-- dwfx/
-  - Optional container-discovery fallback support.
-- extractor/
-  - Optional legacy extraction fallback support.
+- `dwg/`
+  - **Primary ingestion path.** `parser.py` (`AsposeDwgParser`) reads a DWG directly; `pages.py`
+    (`segment_dwg_pages`) groups already-parsed entities by layout tag. `ole_rasters.py` extracts
+    embedded municipal certificate images from `CadOle2Frame` entities for the compliance flow.
+- `dxf/`
+  - DXF parser interfaces, normalized entity models, layers, geometry, blocks (`entities.py`,
+    `layers.py`, `blocks.py`, `parser.py`, `pages.py`). `dwg/parser.py` reuses these types (they're
+    format-agnostic despite the name). `EzdxfParser`/`dxf/pages.py` are no longer called by the live
+    orchestrator but remain as a secondary/legacy path.
+- `flow/`
+  - The LangGraph compliance-report pipeline (`graph.py`, `nodes.py`, `state.py`) — separate from
+    `process_dwg.py`. Supporting packages: `design/` (DWG -> `DesignModel` via Aspose),
+    `guidelines/` (certificate images -> `PlanningRules` via Gemini vision OCR),
+    `compliance/plot_engine.py` (the plot-planning rule engine it actually uses), `report/pdf.py`.
+- `cad/`
+  - Core reusable CAD domain logic. Classifier, topology, spatial reasoning, evidence/provenance,
+    relationship modeling. Built for the earlier W2D pipeline, kept and re-pointed at
+    normalized-entity input.
+- `geometry/`
+  - Geometry normalization (mm conversion, bulge/arc reconstruction). Unchanged by the DWG rewrite.
+- `spatial/`
+  - Spatial index (`grid` default or `rtree`, see `DWG_SPATIAL_INDEX_BACKEND`) and topology/room
+    detection.
+- `relations/`
+  - Relation detection between entities (connected, intersecting, parallel, perpendicular, near,
+    overlaps, contains) -> `relation_graph.json`.
+- `knowledge/`, `entity_store/`
+  - Higher-level building knowledge model; deterministic UUID entity registry.
+- `compliance/`
+  - Two engines: `plot_engine.py` (municipal plot-planning rules, used by `flow/`, produces the
+    report the app actually shows) and `engine.py` (interior egress rules against the knowledge
+    model, currently **disabled** via `skip_compliance=True` — see `wiki/pipeline.md` §4 for why).
+- `rag/`, `query/`
+  - Retrieval/query layer over the knowledge model, live via `POST /chat/{job_id}`,
+    `POST /query/{job_id}`, `GET /rag/status/{job_id}`.
+- `build_cad_model.py`
+  - Standalone CLI: builds a CAD knowledge model from normalized entity JSON input. Not called by
+    `process_dwg.py`, but live/tested/documented — don't confuse with genuinely-dead root scripts.
+- `build_relationships.py`
+  - Standalone CLI: builds entity relationships and provenance traces from CAD model output. Same
+    status as above.
+- `analyze_unknowns.py`
+  - Standalone CLI wrapper around `cad/unknowns.py::analyze_unknowns` (also exercised directly by
+    `tests/test_phase135.py`) — live, not dead.
+- `pipeline/`
+  - `determinism.py`/`compare.py` are standalone tooling with zero live imports from
+    `process_dwg.py` (which has its own local `_write_run_manifest`). `pipeline/processor.py` (a
+    CloudConvert-based orchestrator scaffold) was deleted 2026-07-21 as dead code.
+- `regulations/`
+  - **Not a code package** — holds only `ocr_rules.example.json`, a sample config. Real rules are in
+    `compliance/rules.py`.
 
-## Cleanup Policy
+### Deleted (do not recreate)
 
-- W2D reverse-engineering is deprecated and has been removed (was previously isolated under
-  fallback/w2d with zero live imports; deleted 2026-07-21 — see wiki/known-issues-history.md).
+`conversion/` (CloudConvert client), `dwfx/` and `extractor/` (DWF/DWFx readers), `examples/`,
+`design/dxf_reader.py`, and the W2D-era ad-hoc scripts (`verify_enrichment.py`, `generate_svg.py`,
+`generate_index.py`, `generate_all_svgs.py`, `cad/integration.py`, plus `analyze_data.py` and
+`compare_pipeline_runs.py`, removed 2026-08-03) were all deleted once confirmed to have zero live
+imports. `fallback/w2d/` (the W2D binary reverse-engineering package) and `dwf_extractor_cpp/` were
+deleted 2026-07-21 — see `wiki/known-issues-history.md`.
 
 ## Testing
 
 Run from backend_python:
 
-```powershell
-python -m pytest tests
+```bash
+export PYTHONPATH=.
+python -m pytest tests/ -v --tb=short
 ```
+
+174 passed / 1 skipped as of 2026-07-28 (the skip is a real-DWG integration test gated on
+`DWG_TEST_SAMPLE`).
 
 ## Notes
 
-If CloudConvert/DXF conversion fails for a document, fallback modules may be used only through explicit fallback workflows.
+Settings are read through `envvars.getenv`, not `os.getenv` — `DWF_*` variables were renamed `DWG_*`
+on 2026-07-28; `getenv()` keeps old names working with a deprecation warning.
+
+For full architecture/pipeline detail, see the repo root's `wiki/` (`wiki/index.md` first).
