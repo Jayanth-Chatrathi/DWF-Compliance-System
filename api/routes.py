@@ -98,7 +98,12 @@ def _update_rag_status(job_id: str, status: str, chunk_count: int = 0, error: st
 def _rag_chunk_count(job_id: str) -> int:
     """Chunk count straight from Weaviate -- the durable store the TTL sweep is documented
     above to leave alone, unlike rag_status.json, which lives in data/jobs/{job_id}/ and is
-    swept along with everything else there."""
+    swept along with everything else there.
+
+    Opens its own client connection -- fine for a single lookup (e.g. one job's /rag/status
+    poll), but each connect_to_weaviate_cloud() call is a full handshake+auth round trip, so
+    never call this in a loop over many jobs. Use _bulk_rag_ready_job_ids for that (see
+    list_jobs), which shares one connection across all of them."""
     try:
         from rag.store import WeaviateStore, get_client
 
@@ -108,6 +113,44 @@ def _rag_chunk_count(job_id: str) -> int:
         return 0
 
 
+def _rag_status_from_file(job_id: str) -> Dict[str, Any] | None:
+    """Fast local read only -- None means rag_status.json is missing (TTL-swept scratch dir,
+    or ingestion never ran), in which case the caller needs a live Weaviate check instead."""
+    path = _rag_status_path(job_id)
+    if not path.exists():
+        return None
+    return _read_json(path)
+
+
+def _bulk_rag_ready_job_ids(job_ids: list[str]) -> set[str]:
+    """Live Weaviate check for jobs whose rag_status.json was swept, sharing a single client
+    connection across all of them instead of opening one per job. Listing pages (Documents,
+    Chat sidebar) used to call the per-job _rag_chunk_count for every older job whose scratch
+    dir had aged out -- each one a fresh connect_to_weaviate_cloud() handshake -- which is what
+    made those lists take "forever" to load once a project accumulated more than a couple of
+    old runs. Also persists any "ready" result back to rag_status.json so the *next* request
+    (for this job, from either this endpoint or /rag/status) hits the fast local-file path and
+    never touches Weaviate again for it."""
+    if not job_ids:
+        return set()
+    ready: set[str] = set()
+    try:
+        from rag.store import WeaviateStore, get_client
+
+        with get_client() as client:
+            for job_id in job_ids:
+                try:
+                    count = WeaviateStore(job_id).count(client)
+                except Exception:  # noqa: BLE001 - one bad job_id shouldn't sink the whole batch
+                    continue
+                if count > 0:
+                    ready.add(job_id)
+                    _update_rag_status(job_id, "ready", count)
+    except Exception:  # noqa: BLE001 - Weaviate unreachable/unconfigured must not break listing
+        pass
+    return ready
+
+
 def _rag_readiness(job_id: str) -> RAGStatusResponse:
     """Prefers the fast local status file; falls back to asking Weaviate directly once a job's
     scratch directory has been TTL-swept. A swept job is not the same thing as an un-ingested
@@ -115,9 +158,8 @@ def _rag_readiness(job_id: str) -> RAGStatusResponse:
     rest of data/jobs/{job_id}/ used to be read as "never started", so every job past the TTL
     showed "waiting for pipeline" forever even though it had already been indexed and was fully
     queryable."""
-    path = _rag_status_path(job_id)
-    if path.exists():
-        payload = _read_json(path)
+    payload = _rag_status_from_file(job_id)
+    if payload is not None:
         return RAGStatusResponse(
             job_id=job_id,
             status=payload.get("status", "not_started"),
@@ -127,6 +169,9 @@ def _rag_readiness(job_id: str) -> RAGStatusResponse:
 
     chunk_count = _rag_chunk_count(job_id)
     if chunk_count > 0:
+        # Persist the discovery so the next poll (this endpoint is polled every ~1.5s while
+        # a chat tab is open) reads the local file instead of re-querying Weaviate every time.
+        _update_rag_status(job_id, "ready", chunk_count)
         return RAGStatusResponse(job_id=job_id, status="ready", chunk_count=chunk_count)
 
     if not _job_dir(job_id).exists():
@@ -622,10 +667,48 @@ def _run_pipeline(job_id: str) -> None:
         _persist_job_to_db(job_id, job_dir, "failed")
 
 
+def _filter_complete_scans(scans: list[Dict[str, Any]], include_incomplete: bool) -> list[Dict[str, Any]]:
+    """A run only counts as complete - and worth showing a user - once all three stages
+    actually finished: extraction (status == completed), the compliance report built, and RAG
+    ingestion succeeded. Extraction alone lands on status == "completed" even when the
+    compliance flow or RAG ingestion failed (both are non-fatal by design, see
+    _run_pipeline/_run_compliance_flow), so status can't be trusted alone - it's the AND of
+    all three that matters here. Runs that fail this check are still on disk/in Postgres for
+    debugging; they're just filtered out of the default /jobs listing that the UI renders from.
+
+    RAG readiness is checked in two passes rather than per-scan inline: first the fast local
+    rag_status.json for each candidate, then a single shared-connection Weaviate lookup (see
+    _bulk_rag_ready_job_ids) for whichever ones were swept. Checking each one inline used to
+    open a fresh Weaviate connection per job - the thing that made Documents/Chat take
+    "forever" to load once a project had more than a couple of older runs."""
+    if include_incomplete:
+        return scans
+
+    resolved: Dict[str, bool] = {}
+    pending: list[str] = []
+    for s in scans:
+        if s["status"] != "completed" or not s["has_compliance_report"]:
+            resolved[s["job_id"]] = False
+            continue
+        payload = _rag_status_from_file(s["job_id"])
+        if payload is None:
+            pending.append(s["job_id"])
+        else:
+            resolved[s["job_id"]] = payload.get("status") == "ready"
+
+    if pending:
+        ready_ids = _bulk_rag_ready_job_ids(pending)
+        for job_id in pending:
+            resolved[job_id] = job_id in ready_ids
+
+    return [s for s in scans if resolved.get(s["job_id"], False)]
+
+
 @router.get("/jobs")
 def list_jobs(
     user: dict = Depends(get_current_user),
     org_id: str = Depends(get_current_org),
+    include_incomplete: bool = False,
 ) -> Dict[str, Any]:
     """This org's previous scans (uploaded by any member), newest first -
     powers the Documents page's scan history list. Backed by Postgres
@@ -634,25 +717,35 @@ def list_jobs(
     otherwise (local dev without Supabase set up, where org resolution is
     also unavailable, so this falls back to per-user scoping there).
     Jobs uploaded before org tracking existed have no meta file/row and are
-    skipped rather than shown with ambiguous ownership."""
+    skipped rather than shown with ambiguous ownership.
+
+    By default, only fully-complete runs are returned (see _filter_complete_scans) -
+    a run that couldn't chunk for RAG, never got a compliance report, or
+    otherwise didn't finish the pipeline is a dead end for a user and is
+    filtered out here rather than shown in Documents/Chat. Pass
+    ?include_incomplete=true to see every run regardless of completeness,
+    for debugging - nothing is deleted, this only affects what this endpoint
+    returns."""
     user_id = user.get("sub")
 
     if db.is_configured():
         rows = db.list_jobs(org_id)
-        return {
-            "scans": [
+        scans = []
+        for row in rows:
+            status = row.get("status", "unknown")
+            has_compliance_report = row.get("compliance_report") is not None
+            scans.append(
                 {
                     "job_id": row["job_id"],
                     "filename": row.get("filename") or "unknown.dwg",
                     "title": row.get("title") or _default_title(row.get("filename") or "unknown.dwg"),
                     "created_at": row.get("created_at"),
-                    "status": row.get("status", "unknown"),
-                    "progress": 100 if row.get("status") in ("completed", "failed") else 0,
-                    "has_compliance_report": row.get("compliance_report") is not None,
+                    "status": status,
+                    "progress": 100 if status in ("completed", "failed") else 0,
+                    "has_compliance_report": has_compliance_report,
                 }
-                for row in rows
-            ]
-        }
+            )
+        return {"scans": _filter_complete_scans(scans, include_incomplete)}
 
     scans: list[Dict[str, Any]] = []
 
@@ -674,6 +767,9 @@ def list_jobs(
             status_file = _status_path(job_id)
             current = _ensure_terminal_status(job_id, _read_json(status_file)) if status_file.exists() else {}
 
+            status = current.get("status", "unknown")
+            has_compliance_report = (job_dir / "compliance_report.json").exists()
+
             filename = meta.get("filename") or "unknown.dwg"
             scans.append(
                 {
@@ -681,14 +777,14 @@ def list_jobs(
                     "filename": filename,
                     "title": meta.get("title") or _default_title(filename),
                     "created_at": meta.get("created_at"),
-                    "status": current.get("status", "unknown"),
+                    "status": status,
                     "progress": current.get("progress", 0),
-                    "has_compliance_report": (job_dir / "compliance_report.json").exists(),
+                    "has_compliance_report": has_compliance_report,
                 }
             )
 
     scans.sort(key=lambda s: s.get("created_at") or "", reverse=True)
-    return {"scans": scans}
+    return {"scans": _filter_complete_scans(scans, include_incomplete)}
 
 
 @router.patch("/jobs/{job_id}/title", response_model=UpdateJobTitleResponse)
