@@ -63,6 +63,16 @@ const NAV_ICONS = {
   [PAGES.PROFILE]: <IconUser />,
 };
 
+// Maps a status/ready-state word to a title-block field's accent class
+// (ok/warn/error/active) so the "STATUS" field in each sheet's header
+// reads at a glance, the way a drawing's revision stamp does.
+function titleBlockStatusClass(status) {
+  if (status === "completed" || status === "ready") return "tb-ok";
+  if (status === "failed") return "tb-error";
+  if (status === "processing" || status === "ingesting" || status === "uploaded") return "tb-active";
+  return "";
+}
+
 function formatEtaDuration(totalSeconds) {
   const safeSeconds = Math.max(0, Math.round(totalSeconds));
   const minutes = Math.ceil(safeSeconds / 60);
@@ -455,6 +465,21 @@ function App() {
   function renderHomePage() {
     return (
       <div className="layout layout-home">
+        <header className="title-block">
+          <div className="title-block-main">
+            <span className="title-block-eyebrow">Sheet A-101 · Dashboard</span>
+            <h1 className="title-block-title">Run a compliance scan</h1>
+            <p className="title-block-desc">Upload a DWG, extract its CAD entities, and build the compliance model.</p>
+          </div>
+          <div className="title-block-meta">
+            <div className="title-block-field"><span>Scale</span><strong>NTS</strong></div>
+            <div className="title-block-field"><span>Job</span><strong>{jobId ? jobId.slice(0, 8) : "—"}</strong></div>
+            <div className="title-block-field">
+              <span>Status</span>
+              <strong className={titleBlockStatusClass(statusData?.status)}>{statusData?.status || "idle"}</strong>
+            </div>
+          </div>
+        </header>
         <div className="reveal-card" style={{ "--delay": "0ms" }}>
           <FileUpload
             selectedFile={selectedFile}
@@ -487,8 +512,18 @@ function App() {
   function renderDocumentsPage() {
     return (
       <div className="layout layout-single">
+        <header className="title-block">
+          <div className="title-block-main">
+            <span className="title-block-eyebrow">Sheet A-201 · Documents</span>
+            <h1 className="title-block-title">Scan index &amp; references</h1>
+            <p className="title-block-desc">Every previous run, its compliance report, and the FAQ reference library.</p>
+          </div>
+          <div className="title-block-meta">
+            <div className="title-block-field"><span>View</span><strong>{docsTab === "scans" ? "Scans" : "FAQ"}</strong></div>
+            <div className="title-block-field"><span>Date</span><strong>{new Date().toLocaleDateString([], { month: "short", day: "2-digit" })}</strong></div>
+          </div>
+        </header>
         <section className="card reveal-card" style={{ "--delay": "0ms" }}>
-          <h2>Documents</h2>
           <div className="doc-tabs" role="tablist">
             <button
               type="button"
@@ -546,9 +581,28 @@ function App() {
       <ChatJobList activeJobId={jobId} onSelect={handleSelectChatJob} refreshKey={statusData.status} />
     );
 
+    const titleBlock = (
+      <header className="title-block">
+        <div className="title-block-main">
+          <span className="title-block-eyebrow">Sheet A-301 · Design Chat</span>
+          <h1 className="title-block-title">Ask the design</h1>
+          <p className="title-block-desc">Query rooms, dimensions, materials, and compliance findings from the indexed run.</p>
+        </div>
+        <div className="title-block-meta">
+          <div className="title-block-field"><span>Job</span><strong>{jobId ? jobId.slice(0, 8) : "—"}</strong></div>
+          <div className="title-block-field">
+            <span>Index</span>
+            <strong className={titleBlockStatusClass(ragStatus.status)}>{ragStatus.status.replace("_", " ")}</strong>
+          </div>
+          <div className="title-block-field"><span>Chunks</span><strong>{ragStatus.chunk_count ?? 0}</strong></div>
+        </div>
+      </header>
+    );
+
     if (!jobId) {
       return (
         <div className="layout layout-single chat-layout">
+          {titleBlock}
           {sidebar}
           <section className="card reveal-card chat-main" style={{ "--delay": "0ms" }}>
             <h2>Design Chat</h2>
@@ -563,9 +617,9 @@ function App() {
     if (ragStatus.status === "not_started" || ragStatus.status === "ingesting") {
       return (
         <div className="layout layout-single chat-layout">
+          {titleBlock}
           {sidebar}
           <section className="card reveal-card chat-card chat-main" style={{ "--delay": "0ms" }}>
-            <div className="chat-header"><h2>Design Chat</h2></div>
             <div className="chat-waiting">
               <span className={`chat-status-dot ${ragStatus.status === "ingesting" ? "chat-status-ingesting" : "chat-status-pending"}`} />
               <p className="muted" style={{ margin: 0, fontSize: "0.83rem" }}>
@@ -582,6 +636,7 @@ function App() {
     if (ragStatus.status === "failed") {
       return (
         <div className="layout layout-single chat-layout">
+          {titleBlock}
           {sidebar}
           <section className="card reveal-card chat-main" style={{ "--delay": "0ms" }}>
             <h2>Design Chat</h2>
@@ -610,10 +665,11 @@ function App() {
 
     return (
       <div className="layout layout-single chat-layout">
+        {titleBlock}
         {sidebar}
         <section className="card reveal-card chat-card chat-main" style={{ "--delay": "0ms" }}>
           <div className="chat-header">
-            <h2>Design Chat</h2>
+            <h2>Conversation</h2>
             <span className="chat-badge">{ragStatus.chunk_count} chunks indexed</span>
           </div>
 
@@ -844,10 +900,11 @@ function App() {
       <nav className="topnav" aria-label="Main navigation">
         <div className="topnav-logo">
           <div className="topnav-logo-mark" aria-hidden="true">
-            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="1.5" y="1.5" width="12" height="12" rx="1.5"/>
-              <polyline points="1.5,6.5 7.5,6.5 7.5,1.5"/>
-              <line x1="7.5" y1="9.5" x2="7.5" y2="13.5"/>
+            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="white" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="7.5" cy="2.5" r="1" fill="white" stroke="none"/>
+              <path d="M7.5 3.6 2.6 12.8" />
+              <path d="M7.5 3.6 12.4 12.8" />
+              <path d="M4.7 8.3h5.6" />
             </svg>
           </div>
           <div className="topnav-logo-text">

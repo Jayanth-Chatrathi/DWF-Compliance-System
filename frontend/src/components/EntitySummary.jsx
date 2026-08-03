@@ -1,11 +1,16 @@
+// Entity breakdown rendered as a drafting "schedule" — the same table
+// convention as a real door/window schedule on a drawing sheet: an index
+// column, a ruled header, and a quantity column, rather than a grid of
+// glossy tiles.
 function EntitySummary({ results }) {
   const totalEntities = results?.entity_count || results?.total_entities || 0;
   const types         = results?.global_type_counts || {};
-  const maxCount      = Math.max(...Object.values(types), 1);
+  const entries        = Object.entries(types).sort((a, b) => b[1] - a[1]);
+  const maxCount        = Math.max(...Object.values(types), 1);
 
   return (
     <section className="card">
-      <h2>Extraction Summary</h2>
+      <h2>Entity Schedule</h2>
 
       {totalEntities > 0 ? (
         <>
@@ -14,28 +19,38 @@ function EntitySummary({ results }) {
         </>
       ) : null}
 
-      <div className="summary-grid">
-        {Object.keys(types).length ? (
-          Object.entries(types).map(([type, count]) => (
-            <div className="summary-item" key={type}>
-              <div>
-                <span style={{ fontSize: "1.4rem", fontWeight: 700, color: "var(--text)", letterSpacing: "-0.03em", fontVariantNumeric: "tabular-nums" }}>
-                  {count.toLocaleString()}
-                </span>
-                <span style={{ fontSize: "0.69rem", color: "var(--muted)", textTransform: "capitalize" }}>{type}</span>
-                <div
-                  className="summary-bar"
-                  style={{ width: `${Math.max(20, Math.round((count / maxCount) * 100))}%` }}
-                />
-              </div>
-            </div>
-          ))
-        ) : (
-          <p className="muted" style={{ gridColumn: "1 / -1", fontSize: "0.81rem", margin: 0 }}>
-            Run processing to view entity breakdown.
-          </p>
-        )}
-      </div>
+      {entries.length ? (
+        <div className="schedule-wrap">
+          <table className="schedule">
+            <thead>
+              <tr>
+                <th>No.</th>
+                <th>Entity Type</th>
+                <th>Distribution</th>
+                <th style={{ textAlign: "right" }}>Qty</th>
+              </tr>
+            </thead>
+            <tbody>
+              {entries.map(([type, count], i) => (
+                <tr key={type}>
+                  <td className="schedule-index">{String(i + 1).padStart(2, "0")}</td>
+                  <td className="schedule-label">{type}</td>
+                  <td className="schedule-bar-cell">
+                    <div className="schedule-bar-track">
+                      <div className="schedule-bar-fill" style={{ width: `${Math.max(8, Math.round((count / maxCount) * 100))}%` }} />
+                    </div>
+                  </td>
+                  <td className="schedule-count">{count.toLocaleString()}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="muted" style={{ fontSize: "0.81rem", margin: 0 }}>
+          Run processing to view the entity breakdown.
+        </p>
+      )}
     </section>
   );
 }

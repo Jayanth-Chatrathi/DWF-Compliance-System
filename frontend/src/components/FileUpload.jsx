@@ -77,7 +77,7 @@ function FileUpload({ selectedFile, onFileSelected, onUpload, disabled, emailOnC
 
   return (
     <section className="card upload-card">
-      <h2>Upload DWG</h2>
+      <h2>Drawing Intake</h2>
 
       <div
         className={`dropzone${isDragActive ? " dropzone-active" : ""}${disabled ? " dropzone-disabled" : ""}`}
@@ -91,8 +91,8 @@ function FileUpload({ selectedFile, onFileSelected, onUpload, disabled, emailOnC
         aria-label="Drop DWG file here or click to browse"
       >
         <UploadCloudIcon />
-        <p className="dropzone-title">{isDragActive ? "Drop to upload" : "Drop your DWG file here"}</p>
-        <small className="dropzone-subtitle">DWG → Semantic JSON · Supports .dwg files</small>
+        <p className="dropzone-title">{isDragActive ? "Release to intake" : "Drop your DWG file here"}</p>
+        <small className="dropzone-subtitle">.DWG only · extracted to semantic JSON</small>
         <button
           type="button"
           className="button button-secondary"

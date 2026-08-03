@@ -20,7 +20,7 @@ function ProcessingStatus({ statusData, eta }) {
 
   return (
     <section className="card">
-      <h2>Processing Status</h2>
+      <h2>Pipeline Status</h2>
 
       <div className="progress-header">
         <span className={`progress-pill pill-${statusKey}`}>{statusKey}</span>

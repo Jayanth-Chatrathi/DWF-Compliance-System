@@ -16,11 +16,14 @@ import { useEffect, useRef } from "react";
  * `blobDrift` CSS so the look is unchanged.
  */
 
+// Blueprint/drafting palette — cyanotype blue with a faint graphite-brown
+// and redline-adjacent warm accent, matching the v3.0 "Drafting Sheet"
+// design system tokens in styles.css. Not used on the landing page.
 const BLOBS_FULL = [
-  { cx: 0.5, cxPx: -190, cy: 0, cyPx: 30, r: 310, from: "#818cf8", mid: "#6366f1", opacityLight: 0.22, opacityDark: 0.18, duration: 24000, delay: 0 },
-  { cxAnchor: "right", cxPx: -150, cy: 0.28, cyPx: 0, r: 270, from: "#c084fc", mid: "#f472b6", opacityLight: 0.22, opacityDark: 0.18, duration: 28000, delay: 5000 },
-  { cx: 0.32, cxPx: 0, cyAnchor: "bottom", cyPx: -160, r: 240, from: "#38bdf8", mid: "#818cf8", opacityLight: 0.22, opacityDark: 0.18, duration: 20000, delay: 10000 },
-  { cx: 0.14, cxPx: 0, cyAnchor: "bottom", cyPx: -80, r: 210, from: "#fb923c", mid: "#f472b6", opacityLight: 0.1, opacityDark: 0, duration: 26000, delay: 14000 },
+  { cx: 0.5, cxPx: -190, cy: 0, cyPx: 30, r: 310, from: "#5da9d6", mid: "#1b4f72", opacityLight: 0.16, opacityDark: 0.16, duration: 24000, delay: 0 },
+  { cxAnchor: "right", cxPx: -150, cy: 0.28, cyPx: 0, r: 270, from: "#3d7ea6", mid: "#1b4f72", opacityLight: 0.14, opacityDark: 0.14, duration: 28000, delay: 5000 },
+  { cx: 0.32, cxPx: 0, cyAnchor: "bottom", cyPx: -160, r: 240, from: "#8fc5e8", mid: "#5da9d6", opacityLight: 0.16, opacityDark: 0.14, duration: 20000, delay: 10000 },
+  { cx: 0.14, cxPx: 0, cyAnchor: "bottom", cyPx: -80, r: 210, from: "#b5762a", mid: "#8b6a4a", opacityLight: 0.07, opacityDark: 0, duration: 26000, delay: 14000 },
 ];
 
 const BLOBS_COMPACT = BLOBS_FULL.slice(0, 2);

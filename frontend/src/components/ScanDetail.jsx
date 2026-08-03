@@ -70,7 +70,9 @@ function ScanDetail({ jobId, onBack }) {
           ) : report.error ? (
             <p className="muted" style={{ fontSize: "0.82rem" }}>{report.error}</p>
           ) : (
-            <iframe title="Compliance Report PDF" src={report.pdfUrl} className="pdf-frame" />
+            <div className="plan-review-frame">
+              <iframe title="Compliance Report PDF" src={report.pdfUrl} className="pdf-frame" />
+            </div>
           )}
         </section>
       </div>

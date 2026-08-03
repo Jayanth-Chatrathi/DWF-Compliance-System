@@ -87,65 +87,80 @@ function ScanList({ onSelect }) {
   }
 
   return (
-    <div className="doc-list">
-      {state.scans.map((scan) => {
-        const clickable = scan.status === "completed" && scan.has_compliance_report;
-        const isEditing = editingId === scan.job_id;
-        return (
-          <div
-            key={scan.job_id}
-            className={`doc-item scan-item${clickable ? " scan-item-clickable" : ""}`}
-            onClick={() => !isEditing && clickable && onSelect(scan.job_id)}
-            role="button"
-            tabIndex={clickable ? 0 : -1}
-            onKeyDown={(e) => e.key === "Enter" && !isEditing && clickable && onSelect(scan.job_id)}
-          >
-            {isEditing ? (
-              <div className="scan-title-edit" onClick={(e) => e.stopPropagation()}>
-                <input
-                  type="text"
-                  className="modal-input"
-                  value={editValue}
-                  onChange={(e) => setEditValue(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") saveEdit(e, scan.job_id);
-                    if (e.key === "Escape") cancelEdit(e);
-                  }}
-                  autoFocus
-                  disabled={saving}
-                />
-                <button type="button" className="tab" onClick={(e) => saveEdit(e, scan.job_id)} disabled={saving}>
-                  Save
-                </button>
-                <button type="button" className="tab" onClick={cancelEdit} disabled={saving}>
-                  Cancel
-                </button>
-              </div>
-            ) : (
-              <span className="doc-name-row">
-                <span className="doc-name scan-title-row">
-                  {scan.title || scan.filename}
-                  <button
-                    type="button"
-                    className="scan-title-edit-btn"
-                    onClick={(e) => startEdit(e, scan)}
-                    aria-label="Rename run"
-                    title="Rename"
-                  >
-                    <PencilIcon />
-                  </button>
-                </span>
-                <span className="doc-jobid">{scan.job_id}</span>
-              </span>
-            )}
-            <span className="doc-path">{formatTimestamp(scan.created_at)}</span>
-            <span className={`progress-pill pill-${scan.status}`} style={{ justifySelf: "start" }}>
-              {STATUS_LABELS[scan.status] || scan.status}
-              {scan.status === "processing" ? ` · ${scan.progress}%` : ""}
-            </span>
-          </div>
-        );
-      })}
+    <div className="schedule-wrap">
+      <table className="schedule">
+        <thead>
+          <tr>
+            <th>No.</th>
+            <th>Run Title</th>
+            <th>Date</th>
+            <th>Status</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {state.scans.map((scan, i) => {
+            const clickable = scan.status === "completed" && scan.has_compliance_report;
+            const isEditing = editingId === scan.job_id;
+            return (
+              <tr
+                key={scan.job_id}
+                className={clickable ? "scan-item-clickable" : ""}
+                onClick={() => !isEditing && clickable && onSelect(scan.job_id)}
+                role={clickable ? "button" : undefined}
+                tabIndex={clickable ? 0 : -1}
+                onKeyDown={(e) => e.key === "Enter" && !isEditing && clickable && onSelect(scan.job_id)}
+              >
+                <td className="schedule-index">{String(i + 1).padStart(2, "0")}</td>
+                <td className="schedule-label">
+                  {isEditing ? (
+                    <div className="scan-title-edit" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="text"
+                        className="modal-input"
+                        value={editValue}
+                        onChange={(e) => setEditValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") saveEdit(e, scan.job_id);
+                          if (e.key === "Escape") cancelEdit(e);
+                        }}
+                        autoFocus
+                        disabled={saving}
+                      />
+                      <button type="button" className="tab" onClick={(e) => saveEdit(e, scan.job_id)} disabled={saving}>Save</button>
+                      <button type="button" className="tab" onClick={cancelEdit} disabled={saving}>Cancel</button>
+                    </div>
+                  ) : (
+                    <span className="doc-name-row">
+                      <span className="doc-name scan-title-row">
+                        {scan.title || scan.filename}
+                        <button
+                          type="button"
+                          className="scan-title-edit-btn"
+                          onClick={(e) => startEdit(e, scan)}
+                          aria-label="Rename run"
+                          title="Rename"
+                        >
+                          <PencilIcon />
+                        </button>
+                      </span>
+                      <span className="doc-jobid">{scan.job_id}</span>
+                    </span>
+                  )}
+                </td>
+                <td className="doc-path">{formatTimestamp(scan.created_at)}</td>
+                <td>
+                  <span className={`progress-pill pill-${scan.status}`}>
+                    {STATUS_LABELS[scan.status] || scan.status}
+                    {scan.status === "processing" ? ` · ${scan.progress}%` : ""}
+                  </span>
+                </td>
+                <td></td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
   );
 }

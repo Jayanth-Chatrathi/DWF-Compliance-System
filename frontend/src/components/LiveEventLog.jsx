@@ -38,7 +38,7 @@ function LiveEventLog({ events }) {
 
   return (
     <section className="card">
-      <h2>Live Event Log</h2>
+      <h2>Activity Log</h2>
       <div className="event-log-wrap" ref={listRef} onScroll={handleScroll}>
         {sorted.length === 0 ? (
           <p className="muted" style={{ padding: "12px", margin: 0, fontSize: "0.78rem" }}>
