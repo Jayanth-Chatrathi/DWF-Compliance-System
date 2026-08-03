@@ -483,7 +483,11 @@ def _run_compliance_flow(job_id: str, job_dir: Path, input_path: Path) -> None:
         # site_geometry.json only exists when the plot geometry reconciled against the
         # certificate; it is copied up too so the measured setback/coverage figures behind the
         # report's findings are auditable from the Documents page like the report itself.
-        for name in ("compliance_report.json", "compliance_report.pdf", "site_geometry.json"):
+        # design.json (the unit schedule: per-unit floor + AREA= callout, and their total) is
+        # copied up for the same reason and so rag/chunker.py can read it — before this it stayed
+        # in the flow's compliance/ subdirectory and was invisible to the chat assistant, which
+        # then had no correct number to quote for "total buildup area" / "floor area" questions.
+        for name in ("compliance_report.json", "compliance_report.pdf", "site_geometry.json", "design.json"):
             src = flow_dir / name
             if src.exists():
                 shutil.copyfile(src, job_dir / name)
@@ -890,6 +894,7 @@ def results_summary(job_id: str, user: dict = Depends(get_current_user)) -> Dict
         "compliance_report": "compliance_report.json",
         "compliance_report_pdf": "compliance_report.pdf",
         "site_geometry": "site_geometry.json",
+        "design": "design.json",
         "processing_report": "processing_report.json",
         "run_manifest": "run_manifest.json",
     }.items():
@@ -963,6 +968,7 @@ _RAW_ARTIFACTS = {
     "compliance_report": "compliance_report.json",
     "compliance_report_pdf": "compliance_report.pdf",
     "site_geometry": "site_geometry.json",
+    "design": "design.json",
     "building_spatial_model": "building_spatial_model.json",
     "building_knowledge_model": "building_knowledge_model.json",
     "knowledge_graph": "knowledge_graph.json",

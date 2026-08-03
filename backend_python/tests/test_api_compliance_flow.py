@@ -51,7 +51,7 @@ class TestComplianceFlowWiring(unittest.TestCase):
         self._patch.stop()
         self._tmp.cleanup()
 
-    def _fake_flow(self, report_summary=None, *, write_site_geometry=False, calls=None):
+    def _fake_flow(self, report_summary=None, *, write_site_geometry=False, write_design=False, calls=None):
         """Stand-in for flow.run_flow that writes the artifacts into the job_dir it is given."""
 
         def run_flow(input_path, job_dir=None, backend="cache", **kw):
@@ -66,6 +66,9 @@ class TestComplianceFlowWiring(unittest.TestCase):
             (d / "run_manifest.json").write_text(json.dumps({"owner": "flow"}), encoding="utf-8")
             if write_site_geometry:
                 (d / "site_geometry.json").write_text(json.dumps({"plot_area_sqm": 645.0}), encoding="utf-8")
+            if write_design:
+                (d / "design.json").write_text(json.dumps({"units": [], "total_unit_area_sqm": 377.38}),
+                                                encoding="utf-8")
             return {"report": mock.Mock(summary=report_summary or {"verdict": "CONDITIONAL"})}
 
         return run_flow
@@ -132,6 +135,24 @@ class TestComplianceFlowWiring(unittest.TestCase):
 
         self.assertTrue((self.job_dir / "site_geometry.json").exists())
 
+    def test_design_json_is_copied_up_so_rag_can_read_it(self) -> None:
+        """design.json (the unit schedule with per-floor areas) previously stayed in the flow's
+        compliance/ subdirectory and was invisible to rag/chunker.py, which reads only job_dir -
+        the same treatment site_geometry.json already gets."""
+        with self._install_flow(self._fake_flow(write_design=True)):
+            self.routes._run_compliance_flow(self.job_id, self.job_dir, self.job_dir / "input.dwg")
+
+        self.assertTrue((self.job_dir / "design.json").exists())
+        design = json.loads((self.job_dir / "design.json").read_text(encoding="utf-8"))
+        self.assertEqual(design["total_unit_area_sqm"], 377.38)
+
+    def test_absent_design_json_is_not_an_error(self) -> None:
+        with self._install_flow(self._fake_flow(write_design=False)):
+            self.routes._run_compliance_flow(self.job_id, self.job_dir, self.job_dir / "input.dwg")
+
+        self.assertFalse((self.job_dir / "design.json").exists())
+        self.assertTrue((self.job_dir / "compliance_report.json").exists())
+
     def test_absent_site_geometry_is_not_an_error(self) -> None:
         """No reconcilable plot geometry is a normal outcome, not a failed report."""
         with self._install_flow(self._fake_flow(write_site_geometry=False)):
@@ -162,6 +183,13 @@ class TestArtifactExposure(unittest.TestCase):
         from api import routes
 
         self.assertEqual(routes._RAW_ARTIFACTS["site_geometry"], "site_geometry.json")
+
+    def test_design_unit_schedule_is_downloadable(self) -> None:
+        """The unit schedule backs the RAG design_summary chunk; it should be auditable the
+        same way site_geometry.json (which backs the measured setback/coverage chunks) is."""
+        from api import routes
+
+        self.assertEqual(routes._RAW_ARTIFACTS["design"], "design.json")
 
     def test_pdf_is_not_served_as_json(self) -> None:
         """A PDF served as application/json downloads as an unopenable file."""

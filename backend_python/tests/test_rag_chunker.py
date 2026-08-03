@@ -69,6 +69,32 @@ class TestComplianceChunkDetail(unittest.TestCase):
 
         self.assertIn("Measured 80.41%.", chunks[0].text)
 
+    def test_built_up_area_evidence_reaches_the_chunk_text(self) -> None:
+        """The real R-PLOT-COVERAGE evidence shape (compliance/plot_engine.py) carries the
+        absolute built_up_area_sqm/plot_area_sqm figures alongside observed_pct - only the
+        percentage used to reach chunk text, so the chat assistant could see "80.41%" but never
+        the 518.64 m² of 645.0 m² it was a percentage of."""
+        chunks = _chunks_for([
+            _evaluation("R-PLOT-COVERAGE", {
+                "observed_pct": 80.41,
+                "built_up_area_sqm": 518.64,
+                "plot_area_sqm": 645.0,
+                "required": "per approved manual",
+            }, status="WARNING")
+        ])
+
+        self.assertIn("Built-up area 518.64m2 of 645.0m2 plot (80.41% coverage).", chunks[0].text)
+
+    def test_built_up_area_without_percentage_still_reaches_the_chunk_text(self) -> None:
+        chunks = _chunks_for([
+            _evaluation("R-PLOT-COVERAGE", {
+                "built_up_area_sqm": 518.64,
+                "plot_area_sqm": 645.0,
+            }, status="WARNING")
+        ])
+
+        self.assertIn("Built-up area 518.64m2 of 645.0m2 plot.", chunks[0].text)
+
     def test_reason_is_used_when_there_is_nothing_measured(self) -> None:
         chunks = _chunks_for([
             _evaluation("R-PLOT-MEZZ-USE", {"reason": "no mezzanine floor in design"},
@@ -172,6 +198,72 @@ class TestCadModelChunks(unittest.TestCase):
 
         self.assertEqual(len(chunks), 2)
         self.assertIn("SHOP-01", chunks[1].text)
+
+
+class TestDesignChunks(unittest.TestCase):
+    """design.json (the flow's DesignModel) is the only source of per-floor labelled area -
+    R-PLOT-COVERAGE is a single whole-building geometry measurement, not a per-floor one. Before
+    _chunk_design existed the chunker never read design.json at all, so "total buildup area" /
+    "floor area" questions had nothing correct to quote."""
+
+    def _design_job(self, tmp, design):
+        job_dir = Path(tmp)
+        (job_dir / "design.json").write_text(json.dumps(design), encoding="utf-8")
+        return JobChunker("job1", job_dir)
+
+    def test_no_design_json_yields_no_chunks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(JobChunker("job1", Path(tmp))._chunk_design(), [])
+
+    def test_area_is_summed_per_floor_not_reported_as_one_total(self) -> None:
+        design = {
+            "units": [
+                {"label": "SHOP-01", "kind": "commercial", "floor": "ground", "area_sqm": 55.2},
+                {"label": "SHOP-02", "kind": "commercial", "floor": "ground", "area_sqm": 50.91},
+                {"label": "MEZZANINE-01", "kind": "mezzanine_unit", "floor": "mezzanine", "area_sqm": 43.0},
+            ],
+            "total_unit_area_sqm": 149.11,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = self._design_job(tmp, design)._chunk_design()
+
+        summary = chunks[0]
+        self.assertEqual(summary.metadata["chunk_type"], "design_summary")
+        self.assertIn("ground: 106.11 m² (2 unit(s))", summary.text)
+        self.assertIn("mezzanine: 43.00 m² (1 unit(s))", summary.text)
+        self.assertIn("Total labelled area across all units: 149.11 m².", summary.text)
+
+    def test_summary_distinguishes_itself_from_the_coverage_figure(self) -> None:
+        """The two numbers (labelled unit area vs. measured built-up coverage) are legitimately
+        different quantities - the chunk text must not let the model conflate them."""
+        design = {"units": [{"label": "SHOP-01", "floor": "ground", "area_sqm": 55.2}],
+                   "total_unit_area_sqm": 55.2}
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = self._design_job(tmp, design)._chunk_design()
+
+        self.assertIn("distinct from any compliance-report built-up/coverage figure", chunks[0].text)
+
+    def test_one_chunk_per_unit_with_its_own_floor_and_area(self) -> None:
+        design = {"units": [
+            {"label": "SHOP-01", "kind": "commercial", "floor": "ground", "area_sqm": 55.2},
+            {"label": "STUDIO-04", "kind": "studio", "floor": "first", "area_sqm": 32.5},
+        ], "total_unit_area_sqm": 87.7}
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = self._design_job(tmp, design)._chunk_design()
+
+        unit_chunks = {c.metadata["entity_id"]: c.text for c in chunks if c.metadata["chunk_type"] == "unit"}
+        self.assertIn("Unit SHOP-01 (commercial) on floor 'ground': 55.20 m².", unit_chunks["SHOP-01"])
+        self.assertIn("Unit STUDIO-04 (studio) on floor 'first': 32.50 m².", unit_chunks["STUDIO-04"])
+
+    def test_unlabelled_area_is_reported_as_missing_not_zero(self) -> None:
+        design = {"units": [{"label": "STORE", "kind": "unknown", "floor": "ground", "area_sqm": None}],
+                   "total_unit_area_sqm": None}
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = self._design_job(tmp, design)._chunk_design()
+
+        self.assertIn("area not labelled (1 unit(s))", chunks[0].text)
+        self.assertIn("area not labelled", chunks[1].text)
+        self.assertNotIn("0.00 m²", chunks[0].text)
 
 
 class TestComplianceSummaryChunk(unittest.TestCase):

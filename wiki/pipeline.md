@@ -323,6 +323,30 @@ Net effect of the two fixes on the sample job: artifacts **3,082 MB → 301 MB (
   and wired to `POST /chat/{job_id}`, `POST /query/{job_id}`, `GET /rag/status/{job_id}` in
   `api/routes.py`. Added after the migration docs were written (git commit `ee0da9c`), so it postdates
   every archived source cited on this page.
+- **Area-question fix (2026-08-03): RAG ingestion had no correct number to quote for "total buildup
+  area" or "floor area."** Traced from a user report that the chatbot's area answers didn't match the
+  compliance report. Two independent gaps, both in the ingestion path, not the LLM: (1)
+  `rag/chunker.py::_chunk_compliance`'s evidence-detail branch only read `measured`/`required` (mm) and
+  `observed_m`/`required_m` (m) — `R-PLOT-COVERAGE`'s evidence (`compliance/plot_engine.py:437-443`)
+  carries the absolute `built_up_area_sqm`/`plot_area_sqm` figures (518.64 / 645.00 on the sample) but
+  only its `observed_pct` (80.4%) fell into any chunk's text, so the actual square-metre figures were
+  never quotable — the pre-existing test for this (`tests/test_rag_chunker.py`) only asserted the
+  percentage survived, matching the bug rather than catching it. (2) `design.json` (the flow's
+  `DesignModel` — the unit schedule with each unit's own `floor` and `area_sqm`, read from the
+  drawing's `AREA=` callouts, and the only source of a genuine per-floor number) was never ingested at
+  all: `api/routes.py`'s copy-up step after the flow runs only copied `compliance_report.json/.pdf` and
+  `site_geometry.json` from the flow's `compliance/` subdirectory into the job dir the chunker reads
+  from, leaving `design.json` behind and structurally invisible to the chat assistant. Both fixed:
+  the evidence branch now surfaces `built_up_area_sqm`/`plot_area_sqm`; `design.json` is now copied up
+  and read by a new `rag/chunker.py::_chunk_design` producing a `design_summary` chunk (total labelled
+  area, summed per floor) and one `unit` chunk per labelled unit, with `design_summary` added to
+  `retriever.py`'s always-included chunk types and `generator.py`'s system prompt updated to explain
+  that labelled-unit area and geometry-measured coverage are two different quantities that must not be
+  conflated, and that per-floor coverage genuinely isn't available when no `design_summary`/`unit`
+  chunk covers that floor (should refuse rather than guess). `design.json` also added to
+  `api/routes.py`'s `_RAW_ARTIFACTS`/summary-file listings for auditability, matching `site_geometry.json`.
+  Suite 264 passed / 1 skipped (up from 243). See `tests/test_rag_chunker.py`'s `TestDesignChunks` and
+  `tests/test_api_compliance_flow.py`'s design.json tests.
 - **Retrieval accuracy fix (2026-07-28, branch `feature/account-persistence`): aggregate questions were
   silently wrong.** `HybridRetriever.retrieve()` (`rag/retriever.py`) does `collection.query.hybrid(...,
   limit=top_k)` with `top_k=8` — a fixed-size, pure-relevance-ranked window. `chunker.py` also emits a

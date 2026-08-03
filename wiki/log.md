@@ -1,5 +1,21 @@
 # Wiki log
 
+## [2026-08-03] ingest | RAG area-question fix (chunker evidence gap + design.json never ingested)
+
+Investigated a user report that the RAG chatbot's "total buildup area" and "floor area" answers
+didn't match the compliance report. Read `rag/chunker.py`, `rag/retriever.py`, `rag/generator.py`,
+`compliance/plot_engine.py`, `design/models.py`, `design/annotations.py`, `design/site_geometry.py`,
+and `api/routes.py`'s `_run_compliance_flow` end to end. Root cause: two independent ingestion gaps,
+not the LLM. Fixed `rag/chunker.py::_chunk_compliance` to surface R-PLOT-COVERAGE's absolute
+`built_up_area_sqm`/`plot_area_sqm` evidence keys (previously only the `observed_pct` derived from
+them reached chunk text); added `rag/chunker.py::_chunk_design`, which reads `design.json` (the
+flow's per-unit floor/area schedule) and was not ingested at all before this, since
+`api/routes.py`'s copy-up step never copied it out of the flow's `compliance/` subdirectory. Also
+updated `retriever.py`'s always-included chunk types and `generator.py`'s system prompt so the model
+is told labelled-unit area and geometry-measured coverage are different quantities. 10 new tests
+added (`tests/test_rag_chunker.py`, `tests/test_api_compliance_flow.py`); suite 264 passed / 1
+skipped, up from 243. See `wiki/pipeline.md` §4 for the full writeup.
+
 ## [2026-07-21] ingest | Initial batch: docs/archived + root guides
 
 Ingested all 27 files in `docs/archived/*.md` plus root `README.md`, `SETUP.md`, `INTEGRATION_GUIDE.md`

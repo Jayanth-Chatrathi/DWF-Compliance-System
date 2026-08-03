@@ -25,6 +25,7 @@ class JobChunker:
         chunks: List[Chunk] = []
         chunks.extend(self._chunk_knowledge_model(adjacency))
         chunks.extend(self._chunk_compliance())
+        chunks.extend(self._chunk_design())
         chunks.extend(self._chunk_cad_model())
         chunks.extend(self._chunk_spatial_model())
         return chunks
@@ -150,11 +151,13 @@ class JobChunker:
             evidence = finding.get("evidence") or {}
             confidence = float(finding.get("confidence") or 0.0)
 
-            # Two evidence conventions, because two engines emit this shape (see
-            # compliance/plot_engine.py's docstring): engine.py's egress rules carry bare
-            # `measured`/`required` in millimetres, while plot_engine.py's municipal rules carry
-            # `observed_m`/`required_m` in metres. Reading only the first left every measured
-            # plot finding — the setback distance, the coverage percentage — out of the chunk
+            # Multiple evidence conventions, because more than one engine/rule emits this shape
+            # (see compliance/plot_engine.py's docstring): engine.py's egress rules carry bare
+            # `measured`/`required` in millimetres, most of plot_engine.py's municipal rules carry
+            # `observed_m`/`required_m` in metres, and R-PLOT-COVERAGE carries the absolute
+            # `built_up_area_sqm`/`plot_area_sqm` area figures alongside `observed_pct`. Reading
+            # only the first two conventions left every measured plot finding — including the
+            # actual built-up area in square metres, not just its percentage — out of the chunk
             # text, so the chat assistant could not quote a number the report had.
             reason = evidence.get("reason")
             detail = ""
@@ -162,6 +165,13 @@ class JobChunker:
                 detail = f" Measured {evidence['measured']}mm, required {evidence['required']}mm."
             elif evidence.get("observed_m") is not None and evidence.get("required_m") is not None:
                 detail = f" Measured {evidence['observed_m']}m, required {evidence['required_m']}m."
+            elif evidence.get("built_up_area_sqm") is not None and evidence.get("plot_area_sqm") is not None:
+                pct = evidence.get("observed_pct")
+                pct_clause = f" ({pct}% coverage)" if pct is not None else ""
+                detail = (
+                    f" Built-up area {evidence['built_up_area_sqm']}m2 of "
+                    f"{evidence['plot_area_sqm']}m2 plot{pct_clause}."
+                )
             elif evidence.get("observed_pct") is not None:
                 detail = f" Measured {evidence['observed_pct']}%."
             elif reason:
@@ -203,6 +213,75 @@ class JobChunker:
                     f"{warning} warning(s), {na} not applicable.{failed_clause}"
                 ),
                 metadata=self._meta("compliance_summary"),
+            ))
+
+        return chunks
+
+    # ── design.json (flow's DesignModel: units/floors/areas read from drawing callouts) ──────
+
+    def _chunk_design(self) -> List[Chunk]:
+        """The unit schedule (AREA= callouts) — the only source of *labelled, per-floor* area.
+
+        `compliance_report.json`'s R-PLOT-COVERAGE is a single geometry-measured built-up figure
+        (the greatest extent across all storeys combined — see design/site_geometry.py, which
+        cannot attribute area to an individual floor because floor-plan titles aren't spatially
+        joined to a view). `design.json`'s units, by contrast, each carry their own `floor` and
+        `area_sqm` straight from the drawing's own AREA= callouts, so summing by floor here is a
+        real per-floor number, not a re-derivation. Before this method existed the chunker never
+        read design.json at all (api/routes.py only copied compliance_report.json/.pdf and
+        site_geometry.json up from the flow's compliance/ subdirectory into the job dir this
+        class reads from — design.json stayed behind and was invisible to the chat assistant),
+        so "total buildup area" / "floor area" questions had no correct number anywhere in
+        context and were answered either from the unrelated coverage percentage or fabricated
+        from the broken room-polygon chunks below.
+        """
+        data = self._load("design.json")
+        if not data:
+            return []
+
+        units = data.get("units") or []
+        chunks: List[Chunk] = []
+
+        by_floor: Dict[str, float] = defaultdict(float)
+        counts_by_floor: Dict[str, int] = defaultdict(int)
+        for u in units:
+            area = u.get("area_sqm")
+            floor = str(u.get("floor") or "unspecified")
+            counts_by_floor[floor] += 1
+            if area is not None:
+                by_floor[floor] += float(area)
+
+        total = data.get("total_unit_area_sqm")
+        floor_order = list(dict.fromkeys([str(u.get("floor") or "unspecified") for u in units]))
+        floor_clauses = [
+            f"{floor}: {by_floor[floor]:.2f} m² ({counts_by_floor[floor]} unit(s))"
+            if floor in by_floor else f"{floor}: area not labelled ({counts_by_floor[floor]} unit(s))"
+            for floor in floor_order
+        ]
+        total_clause = f" Total labelled area across all units: {total:.2f} m²." if total is not None else ""
+
+        chunks.append(Chunk(
+            text=(
+                f"Design unit schedule for project {self.job_id}: {len(units)} labelled unit(s) "
+                f"across {len(floor_order)} floor(s). Labelled area by floor (sum of each floor's "
+                f"unit AREA= callouts, not a geometry measurement): "
+                f"{'; '.join(floor_clauses) if floor_clauses else 'no units labelled'}."
+                f"{total_clause} This is distinct from any compliance-report built-up/coverage "
+                f"figure, which measures the building outline's greatest extent within the plot "
+                f"rather than summing labelled units."
+            ),
+            metadata=self._meta("design_summary"),
+        ))
+
+        for u in units:
+            label = str(u.get("label") or "unknown")
+            kind = str(u.get("kind") or "unknown")
+            floor = str(u.get("floor") or "unspecified")
+            area = u.get("area_sqm")
+            area_clause = f"{area:.2f} m²" if area is not None else "area not labelled"
+            chunks.append(Chunk(
+                text=f"Unit {label} ({kind}) on floor '{floor}': {area_clause}.",
+                metadata=self._meta("unit", entity_id=label),
             ))
 
         return chunks
