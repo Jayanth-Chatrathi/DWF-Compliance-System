@@ -1,5 +1,21 @@
 # Wiki log
 
+## [2026-08-03] ingest | Chat/RAG-status false "not ingested" for jobs past the TTL sweep
+
+Investigated a user report that previously-completed, already-ingested jobs showed "Waiting for
+pipeline to complete before indexing" in the chat UI, while the newest run worked fine. Read
+`api/routes.py`'s `_sweep_expired_jobs`/`_rag_status_path`/`rag_status`/`chat`, `rag/engine.py`,
+`rag/store.py`, and `frontend/src/App.jsx`'s RAG-status polling. Root cause: `/rag/status/{job_id}`
+and `/chat/{job_id}` both gated on the local `data/jobs/{job_id}/rag_status.json` file, which is
+deleted by the documented TTL sweep once durable data is captured elsewhere (chunks to Weaviate,
+compliance_report to Postgres) — so any job older than the TTL (default 24h) 404'd/503'd even
+though its chunks were still in Weaviate and fully queryable; the frontend's poll silently
+swallows the resulting error, leaving the UI stuck on its default "not_started" display. Fixed by
+adding `_rag_readiness()`, which falls back to `rag/store.py`'s pre-existing but previously-unused
+`WeaviateStore.count()` when the local status file is gone. 6 new tests
+(`tests/test_api_rag_status.py`); suite 270 passed / 1 skipped, up from 264. See `wiki/pipeline.md`
+§4 for the full writeup.
+
 ## [2026-08-03] ingest | RAG area-question fix (chunker evidence gap + design.json never ingested)
 
 Investigated a user report that the RAG chatbot's "total buildup area" and "floor area" answers

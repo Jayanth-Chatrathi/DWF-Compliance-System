@@ -95,6 +95,45 @@ def _update_rag_status(job_id: str, status: str, chunk_count: int = 0, error: st
     _write_json(_rag_status_path(job_id), payload)
 
 
+def _rag_chunk_count(job_id: str) -> int:
+    """Chunk count straight from Weaviate -- the durable store the TTL sweep is documented
+    above to leave alone, unlike rag_status.json, which lives in data/jobs/{job_id}/ and is
+    swept along with everything else there."""
+    try:
+        from rag.store import WeaviateStore, get_client
+
+        with get_client() as client:
+            return WeaviateStore(job_id).count(client)
+    except Exception:  # noqa: BLE001 - Weaviate unreachable/unconfigured must not break status checks
+        return 0
+
+
+def _rag_readiness(job_id: str) -> RAGStatusResponse:
+    """Prefers the fast local status file; falls back to asking Weaviate directly once a job's
+    scratch directory has been TTL-swept. A swept job is not the same thing as an un-ingested
+    one -- its chunks still live in Weaviate -- but rag_status.json disappearing along with the
+    rest of data/jobs/{job_id}/ used to be read as "never started", so every job past the TTL
+    showed "waiting for pipeline" forever even though it had already been indexed and was fully
+    queryable."""
+    path = _rag_status_path(job_id)
+    if path.exists():
+        payload = _read_json(path)
+        return RAGStatusResponse(
+            job_id=job_id,
+            status=payload.get("status", "not_started"),
+            chunk_count=int(payload.get("chunk_count") or 0),
+            error=payload.get("error"),
+        )
+
+    chunk_count = _rag_chunk_count(job_id)
+    if chunk_count > 0:
+        return RAGStatusResponse(job_id=job_id, status="ready", chunk_count=chunk_count)
+
+    if not _job_dir(job_id).exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+    return RAGStatusResponse(job_id=job_id, status="not_started")
+
+
 def _status_path(job_id: str) -> Path:
     return _job_dir(job_id) / "status.json"
 
@@ -1027,18 +1066,7 @@ def events(job_id: str, since: int = 0, limit: int = 200, user: dict = Depends(g
 
 @router.get("/rag/status/{job_id}", response_model=RAGStatusResponse)
 def rag_status(job_id: str) -> RAGStatusResponse:
-    if not _job_dir(job_id).exists():
-        raise HTTPException(status_code=404, detail="Job not found")
-    path = _rag_status_path(job_id)
-    if not path.exists():
-        return RAGStatusResponse(job_id=job_id, status="not_started")
-    payload = _read_json(path)
-    return RAGStatusResponse(
-        job_id=job_id,
-        status=payload.get("status", "not_started"),
-        chunk_count=int(payload.get("chunk_count") or 0),
-        error=payload.get("error"),
-    )
+    return _rag_readiness(job_id)
 
 
 @router.post("/chat/{job_id}", response_model=ChatResponse)
@@ -1048,29 +1076,22 @@ def chat(
     user: dict = Depends(get_current_user),
     org_id: str = Depends(get_current_org),
 ) -> ChatResponse:
-    job_dir = _job_dir(job_id)
-    if not job_dir.exists():
-        raise HTTPException(status_code=404, detail="Job not found")
-
     if db.is_configured() and db.get_job_org(job_id) not in (None, org_id):
         # None means this job predates org persistence (or DB wasn't configured
         # when it was uploaded) - allow rather than lock out old jobs. A real
         # mismatch means the requester's org doesn't own this job.
         raise HTTPException(status_code=403, detail="Not authorized for this job")
 
-    rag_path = _rag_status_path(job_id)
-    if not rag_path.exists():
-        raise HTTPException(status_code=503, detail="RAG index not ready — job may still be processing")
-    rag_payload = _read_json(rag_path)
-    if rag_payload.get("status") != "ready":
-        raise HTTPException(
-            status_code=503,
-            detail=f"RAG index status: {rag_payload.get('status', 'unknown')}",
-        )
+    # _rag_readiness 404s for a job that's genuinely unknown (never ingested and no local
+    # scratch dir either); falls back to Weaviate directly for a job whose scratch dir was
+    # TTL-swept after ingestion completed, so a swept-but-ingested job still chats normally.
+    rag = _rag_readiness(job_id)
+    if rag.status != "ready":
+        raise HTTPException(status_code=503, detail=f"RAG index status: {rag.status}")
 
     from rag.engine import RAGEngine
     history = [{"role": m.role, "content": m.content} for m in request.history]
-    result = RAGEngine(job_id, job_dir).query(request.message, history=history)
+    result = RAGEngine(job_id, _job_dir(job_id)).query(request.message, history=history)
 
     sources = [
         ChatSource(

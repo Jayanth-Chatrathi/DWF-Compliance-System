@@ -323,6 +323,22 @@ Net effect of the two fixes on the sample job: artifacts **3,082 MB → 301 MB (
   and wired to `POST /chat/{job_id}`, `POST /query/{job_id}`, `GET /rag/status/{job_id}` in
   `api/routes.py`. Added after the migration docs were written (git commit `ee0da9c`), so it postdates
   every archived source cited on this page.
+- **Chat/RAG-status false "not ingested" after the TTL sweep, fixed 2026-08-03.** `data/jobs/{job_id}/`
+  (including `rag_status.json`) is scratch space swept once durable data is captured elsewhere —
+  `compliance_report` to Postgres, chunks to Weaviate (see `api/routes.py`'s comment above
+  `_JOB_TTL_HOURS`, default 24h, only runs when Postgres persistence is configured). But
+  `/rag/status/{job_id}` and `/chat/{job_id}` both gated purely on the local `job_dir`/
+  `rag_status.json` existing — once swept, `/rag/status` 404'd (the frontend's poll silently
+  swallows the error, per `frontend/src/App.jsx`'s `catch (_) {}`, leaving the UI stuck showing
+  its default "not_started" state — "Waiting for pipeline to complete before indexing" — forever)
+  and `/chat/{job_id}` 503'd, for a job that was in fact fully ingested and queryable — Weaviate,
+  the actual store, was never swept and was never consulted either. (`rag/engine.py`'s `RAGEngine`
+  is constructed with a `job_dir` it never uses — `HybridRetriever` only needs `job_id` to filter
+  the shared Weaviate collection — so the local-dir requirement was gatekeeping, not a real
+  dependency.) Fixed with a new `_rag_readiness()` helper: prefer the fast local status file, and
+  only when it's absent fall back to `rag/store.py`'s pre-existing (but previously uncalled)
+  `WeaviateStore.count()`, filtered by `job_id`, before concluding a job was never ingested. A
+  job with zero chunks anywhere still 404s/503s as before. See `tests/test_api_rag_status.py`.
 - **Area-question fix (2026-08-03): RAG ingestion had no correct number to quote for "total buildup
   area" or "floor area."** Traced from a user report that the chatbot's area answers didn't match the
   compliance report. Two independent gaps, both in the ingestion path, not the LLM: (1)
