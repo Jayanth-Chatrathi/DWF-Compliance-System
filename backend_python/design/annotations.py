@@ -10,6 +10,15 @@ Design philosophy: prefer text-derived facts (high confidence) and never over-cl
 The as-drawn setback is taken as the *modal* value of plausible dimensions found next to
 SETBACK callouts (robust to stray nearby numbers), and flagged for survey verification rather
 than asserted as a precise measurement.
+
+The same principle governs the two things a unit label needs and cannot state itself -- its
+area and its storey. Both are read from neighbouring text, and both decline to answer rather
+than guess: an AREA callout is paired with a unit only when each is the other's nearest
+(`_mutual_nearest`), and a storey is adopted only from a plan title that unambiguously names
+one (`_plan_floors_in`) or from the label's own name. Either can come back empty, which the
+model reports as unlabelled/unspecified with a warning. Both rules replace earlier ones that
+always produced an answer: nearest-callout-wins handed two units a neighbour's area, and
+lowest-floor-mentioned-in-the-block put every unit on the ground floor.
 """
 
 from __future__ import annotations
@@ -28,6 +37,9 @@ Annotation = Tuple[str, float, float, str]
 
 _FMT = re.compile(r"\\[A-Za-z][^;\\]*;")
 _CONTEXT = re.compile(r"\b(PLAN|LVL|LEVEL|FLOOR|FLR)\b", re.I)
+# Which floors *exist* is read from any floor-ish text (above); which floor a given unit label
+# sits on is read from plan titles only (below). See _plan_floors_in for why they differ.
+_PLAN_TITLE = re.compile(r"\bPLAN\b", re.I)
 _HEIGHT_CODE = re.compile(r"G\s*\+\s*M\s*\+\s*(\d+)", re.I)
 _AREA = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*SQ", re.I)
 _NUMERIC = re.compile(r"^[0-9]{1,4}(?:\.[0-9]+)?$")
@@ -77,6 +89,33 @@ def _floors_in(text: str) -> List[str]:
     return [name for name, pat in _FLOOR_PATTERNS if pat.search(text)]
 
 
+def _plan_floors_in(text: str) -> List[str]:
+    """Floors named by a plan *title* ("GROUND FLOOR PLAN"), ignoring level datums.
+
+    Separate from `_floors_in` because the two answer different questions. "MEZZ LVL" and
+    "FIRST FLR LVL" prove those storeys exist (so `_floors_in` must keep matching them, or the
+    height code loses its upper floors), but they are elevation markers on a section, not a
+    statement about which storey a set of unit labels belongs to. A sheet drawn in model space
+    puts every section's datum stack in the same block as the plans, so admitting them into
+    per-unit attribution is what made the old rule pick the lowest of four floors for
+    everything -- see `build_design_model`.
+    """
+    if not _PLAN_TITLE.search(text):
+        return []
+    return [name for name, pat in _FLOOR_PATTERNS if pat.search(text)]
+
+
+def _floor_named_by_label(label: str) -> str:
+    """The storey a tenancy label names itself ("MEZZANINE-01"), if any.
+
+    Stronger than any surrounding context: a unit that states its own floor is not a guess.
+    """
+    for name, pattern in _FLOOR_PATTERNS:
+        if name != "roof" and pattern.search(label):
+            return name
+    return ""
+
+
 def _height_code(occupiable: List[str]) -> str:
     s = set(occupiable)
     parts: List[str] = []
@@ -106,6 +145,44 @@ def _nearest(px: float, py: float, points: List[Tuple[float, float, object]]) ->
         if best_d is None or d < best_d:
             best, best_d = payload, d
     return best
+
+
+def _nearest_index(px: float, py: float, points: Sequence[Tuple[float, float]]) -> Optional[int]:
+    """Index of the closest point. Ties keep the earlier index, so results are order-stable."""
+    best, best_d = None, None
+    for i, (x, y) in enumerate(points):
+        d = (x - px) ** 2 + (y - py) ** 2
+        if best_d is None or d < best_d:
+            best, best_d = i, d
+    return best
+
+
+def _mutual_nearest(
+    anchors: Sequence[Tuple[float, float]],
+    candidates: Sequence[Tuple[float, float]],
+) -> Dict[int, int]:
+    """Pair anchors to candidates, keeping only matches where each is the other's nearest.
+
+    A plain nearest-candidate lookup is many-to-one and unbounded, which silently invents
+    values rather than declining to answer. On the sample sheet one "AREA=50.91SQ.M" callout
+    was claimed both by SHOP-01 (0.9 away, its own callout) and by STORE (12.0 away, which has
+    no callout anywhere), one was claimed by three labels over 100 units away in the elevation
+    views, and five service-space callouts went unused -- 8 callouts for 10 labelled units
+    means two units could only ever be handed a neighbour's figure.
+
+    Requiring the match to be mutual makes each callout answer to exactly one label, and leaves
+    a label that has no callout of its own unpaired. Reporting no area is correct; inheriting
+    the unit next door's is not. It is also unit-free, which matters because this module reads
+    raw drawing coordinates whose real-world scale is not resolvable (see dwg/parser.py) -- an
+    absolute distance cutoff would need a unit this pipeline does not have.
+    """
+    nearest_candidate = {i: _nearest_index(x, y, candidates) for i, (x, y) in enumerate(anchors)}
+    nearest_anchor = {j: _nearest_index(x, y, anchors) for j, (x, y) in enumerate(candidates)}
+    return {
+        i: j
+        for i, j in nearest_candidate.items()
+        if j is not None and nearest_anchor.get(j) == i
+    }
 
 
 def build_design_model(texts: Sequence[Annotation], source_drawing: str) -> DesignModel:
@@ -153,22 +230,36 @@ def build_design_model(texts: Sequence[Annotation], source_drawing: str) -> Desi
             model.height_code_annotated = f"G+M+{m.group(1)}"
             break
 
-    # ---- units & areas (paired within each block; floor from block context) ----
+    # ---- units & areas (area paired by mutual nearest; floor from the block's plan title) ----
     raw_units: List[Unit] = []
     for block, entries in by_block.items():
-        bfloors = sorted({f for (t, _, _) in entries for f in _floors_in(t)}, key=lambda f: _FLOOR_RANK.get(f, 50))
-        block_floor = bfloors[0] if bfloors else ""
+        # Attribution comes from plan titles only (see _plan_floors_in), and only when the block
+        # titles exactly one occupiable plan. The old rule took the lowest of *every* floor word
+        # in the block, which is unanswerable on a sheet whose plans and sections share one
+        # block: the sample's model space names ground, mezzanine, first and roof, so all ten
+        # units -- MEZZANINE-01..04 included -- were attributed to the ground floor. Two titled
+        # plans in one block is genuinely ambiguous from text alone, so it resolves to unknown
+        # and is warned about below rather than guessed at.
+        plan_floors = sorted(
+            {f for (t, _, _) in entries for f in _plan_floors_in(t) if f != "roof"},
+            key=lambda f: _FLOOR_RANK.get(f, 50),
+        )
+        block_floor = plan_floors[0] if len(plan_floors) == 1 else ""
+
         areas = [(x, y, float(m.group(1))) for (t, x, y) in entries if (m := _AREA.search(t))]
-        for t, x, y in entries:
-            m = _TENANCY.match(t)
-            if not m:
-                continue
-            area = _nearest(x, y, [(ax, ay, val) for (ax, ay, val) in areas])
+        labels = [(t, x, y, m) for (t, x, y) in entries if (m := _TENANCY.match(t))]
+        paired = _mutual_nearest(
+            [(x, y) for (_, x, y, _) in labels],
+            [(x, y) for (x, y, _) in areas],
+        )
+        for index, (t, x, y, m) in enumerate(labels):
+            area_index = paired.get(index)
+            area = areas[area_index][2] if area_index is not None else None
             raw_units.append(
                 Unit(
                     label=t.upper(),
                     kind=_KIND_BY_PREFIX.get(m.group(1).upper(), "unknown"),
-                    floor=block_floor,
+                    floor=_floor_named_by_label(t) or block_floor,
                     area_sqm=round(float(area), 2) if area is not None else None,
                 )
             )
@@ -231,6 +322,19 @@ def build_design_model(texts: Sequence[Annotation], source_drawing: str) -> Desi
             model.parking_annotations.append(txt)
 
     # ---- honest caveats ----
+    unpriced = [u.label for u in model.units if u.area_sqm is None]
+    if unpriced:
+        model.warnings.append(
+            "No AREA callout of their own could be matched to: " + ", ".join(unpriced) + ". "
+            "Their area is reported as unlabelled rather than taking the nearest unit's figure; "
+            "read it from the drawing's area table."
+        )
+    unplaced = [u.label for u in model.units if not u.floor]
+    if unplaced:
+        model.warnings.append(
+            "No single floor-plan title identifies the storey of: " + ", ".join(unplaced) + ". "
+            "Their floor is left unspecified rather than guessed; confirm against the plans."
+        )
     if model.annotated_setback_m is None and model.setbacks:
         model.warnings.append(
             "SETBACK is annotated but no plausible dimension could be resolved from text; "

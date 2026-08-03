@@ -116,6 +116,75 @@ class TestComplianceChunkDetail(unittest.TestCase):
         self.assertIn("Measured 0.0m", chunks[0].text)
 
 
+class TestStatedRequirementEvidence(unittest.TestCase):
+    """Most municipal rules aren't measurements — they compare a stated requirement against what
+    the drawing shows, as a plain `required`/`observed` pair. Nothing read that pair, so six of
+    the eight findings on the sample report reached the retriever as a bare PASSED/FAILED with
+    every number stripped out, and the assistant answered "the plot area is not specified in the
+    context" from a report stating 645 m² twice."""
+
+    def test_the_certificates_plot_area_reaches_the_chunk_text(self) -> None:
+        chunks = _chunks_for([
+            _evaluation("R-PLOT-AREA-CORROBORATION", {
+                "required": "645 m2 (21.5 x 30 m)",
+                "observed": "645 m2 (21.5 x 30 m)",
+                "certificate_area_sqm": 645.0,
+            }, status="PASSED")
+        ])
+
+        self.assertIn("Required: 645 m2 (21.5 x 30 m); observed: 645 m2 (21.5 x 30 m).", chunks[0].text)
+
+    def test_list_valued_evidence_reads_as_prose_not_repr(self) -> None:
+        chunks = _chunks_for([
+            _evaluation("R-PLOT-USE", {
+                "required": ["commercial", "office", "residential"],
+                "observed": ["commercial", "residential"],
+            }, status="PASSED")
+        ])
+
+        self.assertIn(
+            "Required: commercial, office, residential; observed: commercial, residential.",
+            chunks[0].text,
+        )
+
+    def test_a_measured_finding_keeps_both_its_measurement_and_its_requirement(self) -> None:
+        """R-PLOT-COVERAGE carries measured areas *and* a stated requirement; appending rather
+        than another elif branch is what keeps both halves."""
+        chunks = _chunks_for([
+            _evaluation("R-PLOT-COVERAGE", {
+                "observed_pct": 80.41,
+                "built_up_area_sqm": 518.64,
+                "plot_area_sqm": 645.0,
+                "required": "per approved manual",
+                "observed": "80.41%",
+            }, status="WARNING")
+        ])
+
+        self.assertIn("Built-up area 518.64m2 of 645.0m2 plot (80.41% coverage).", chunks[0].text)
+        self.assertIn("Required: per approved manual; observed: 80.41%.", chunks[0].text)
+
+    def test_a_millimetre_finding_is_not_restated_as_a_pair(self) -> None:
+        """engine.py's egress rules carry `required` in mm with no `observed`; the pair clause
+        must not fire off the half of it that happens to be present."""
+        chunks = _chunks_for([_evaluation("R-DOOR-MIN-WIDTH", {"measured": 850.0, "required": 900.0})])
+
+        self.assertIn("Measured 850.0mm, required 900.0mm.", chunks[0].text)
+        self.assertNotIn("Required:", chunks[0].text)
+
+    def test_a_stated_zero_is_not_treated_as_absent(self) -> None:
+        chunks = _chunks_for([_evaluation("R-PLOT-SETBACK", {"required": 3.0, "observed": 0.0})])
+
+        self.assertIn("Required: 3.0; observed: 0.0.", chunks[0].text)
+
+    def test_reason_still_fires_when_the_pair_is_half_present(self) -> None:
+        chunks = _chunks_for([
+            _evaluation("R-DOOR-MIN-WIDTH",
+                        {"reason": "door width unavailable", "required": 900.0}, status="WARNING")
+        ])
+
+        self.assertIn("Reason: door width unavailable.", chunks[0].text)
+
+
 class TestCadModelChunks(unittest.TestCase):
     LAYERS = {"A-Wall": {"purpose": "WALL"}, "plot": {"purpose": "UNKNOWN"}}
     LABELS = [
@@ -254,6 +323,32 @@ class TestDesignChunks(unittest.TestCase):
         unit_chunks = {c.metadata["entity_id"]: c.text for c in chunks if c.metadata["chunk_type"] == "unit"}
         self.assertIn("Unit SHOP-01 (commercial) on floor 'ground': 55.20 m².", unit_chunks["SHOP-01"])
         self.assertIn("Unit STUDIO-04 (studio) on floor 'first': 32.50 m².", unit_chunks["STUDIO-04"])
+
+    def test_storeys_without_labelled_units_are_still_named(self) -> None:
+        """A storey with no tenancy labels still exists. Deriving the storey list from the unit
+        list answered "which floors does this building have" with two of the sample's four."""
+        design = {
+            "units": [{"label": "SHOP-01", "kind": "commercial", "floor": "ground", "area_sqm": 55.2}],
+            "total_unit_area_sqm": 55.2,
+            "floors_present": ["ground", "mezzanine", "first", "roof"],
+            "height_code": "G+M+1",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = self._design_job(tmp, design)._chunk_design()
+
+        self.assertIn(
+            "Storeys present in the drawing: ground, mezzanine, first, roof (height code G+M+1).",
+            chunks[0].text,
+        )
+
+    def test_a_design_without_a_storey_list_still_chunks(self) -> None:
+        design = {"units": [{"label": "SHOP-01", "floor": "ground", "area_sqm": 55.2}],
+                  "total_unit_area_sqm": 55.2}
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = self._design_job(tmp, design)._chunk_design()
+
+        self.assertNotIn("Storeys present", chunks[0].text)
+        self.assertIn("ground: 55.20 m² (1 unit(s))", chunks[0].text)
 
     def test_unlabelled_area_is_reported_as_missing_not_zero(self) -> None:
         design = {"units": [{"label": "STORE", "kind": "unknown", "floor": "ground", "area_sqm": None}],

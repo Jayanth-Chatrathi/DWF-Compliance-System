@@ -15,6 +15,28 @@ class Chunk:
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
+def _stated(value: Any) -> bool:
+    """Is this evidence field actually populated?
+
+    Deliberately not a truthiness test: `0.0` is a real measurement — a building standing on
+    the plot boundary is the finding most worth quoting — and the same falsy-zero slip has
+    already dropped one from the PDF once (see report/pdf.py). Only None and an empty
+    string/list count as absent.
+    """
+    if value is None:
+        return False
+    if isinstance(value, (str, list, tuple)):
+        return len(value) > 0
+    return True
+
+
+def _readable(value: Any) -> str:
+    """Render an evidence value as prose, so a list reads as a phrase rather than as repr."""
+    if isinstance(value, (list, tuple)):
+        return ", ".join(str(v) for v in value)
+    return str(value)
+
+
 class JobChunker:
     def __init__(self, job_id: str, job_dir: Path) -> None:
         self.job_id = job_id
@@ -153,29 +175,45 @@ class JobChunker:
 
             # Multiple evidence conventions, because more than one engine/rule emits this shape
             # (see compliance/plot_engine.py's docstring): engine.py's egress rules carry bare
-            # `measured`/`required` in millimetres, most of plot_engine.py's municipal rules carry
+            # `measured`/`required` in millimetres, some of plot_engine.py's municipal rules carry
             # `observed_m`/`required_m` in metres, and R-PLOT-COVERAGE carries the absolute
             # `built_up_area_sqm`/`plot_area_sqm` area figures alongside `observed_pct`. Reading
             # only the first two conventions left every measured plot finding — including the
             # actual built-up area in square metres, not just its percentage — out of the chunk
             # text, so the chat assistant could not quote a number the report had.
             reason = evidence.get("reason")
-            detail = ""
+            details: List[str] = []
             if evidence.get("measured") is not None and evidence.get("required") is not None:
-                detail = f" Measured {evidence['measured']}mm, required {evidence['required']}mm."
+                details.append(f"Measured {evidence['measured']}mm, required {evidence['required']}mm.")
             elif evidence.get("observed_m") is not None and evidence.get("required_m") is not None:
-                detail = f" Measured {evidence['observed_m']}m, required {evidence['required_m']}m."
+                details.append(f"Measured {evidence['observed_m']}m, required {evidence['required_m']}m.")
             elif evidence.get("built_up_area_sqm") is not None and evidence.get("plot_area_sqm") is not None:
                 pct = evidence.get("observed_pct")
                 pct_clause = f" ({pct}% coverage)" if pct is not None else ""
-                detail = (
-                    f" Built-up area {evidence['built_up_area_sqm']}m2 of "
+                details.append(
+                    f"Built-up area {evidence['built_up_area_sqm']}m2 of "
                     f"{evidence['plot_area_sqm']}m2 plot{pct_clause}."
                 )
             elif evidence.get("observed_pct") is not None:
-                detail = f" Measured {evidence['observed_pct']}%."
-            elif reason:
-                detail = f" Reason: {reason}."
+                details.append(f"Measured {evidence['observed_pct']}%.")
+
+            # The conventions above are the *measured* ones. Most municipal rules aren't
+            # measurements at all — they compare a stated requirement against what the drawing
+            # shows — and state that as a plain `required`/`observed` pair, which nothing here
+            # read: six of the eight findings on the sample report (permitted use, height code,
+            # corridor width, parking, mezzanine restriction, and the certificate's own plot
+            # area) reached the retriever as a bare PASSED/FAILED with every number stripped
+            # out. The chat assistant then answered "the plot area is not specified in the
+            # context" from a report whose text says 645 m² twice. Appended rather than another
+            # elif so a rule carrying both — R-PLOT-COVERAGE has measured areas *and* a stated
+            # requirement — keeps both halves.
+            required, observed = evidence.get("required"), evidence.get("observed")
+            if _stated(required) and _stated(observed):
+                details.append(f"Required: {_readable(required)}; observed: {_readable(observed)}.")
+
+            if not details and reason:
+                details.append(f"Reason: {reason}.")
+            detail = f" {' '.join(details)}" if details else ""
 
             page_clause = f" on page {page_id}" if page_id else ""
             chunks.append(Chunk(
@@ -260,15 +298,29 @@ class JobChunker:
         ]
         total_clause = f" Total labelled area across all units: {total:.2f} m²." if total is not None else ""
 
+        # Which storeys the building *has* is a different question from which storeys have
+        # labelled units, and only the latter is derivable from the unit list: the sample's
+        # first floor and roof carry no tenancy labels at all, so a chunk built from units
+        # alone answered "which floors does this building have" with two of its four.
+        storeys = [str(f) for f in (data.get("floors_present") or [])]
+        code = str(data.get("height_code") or "")
+        storey_clause = ""
+        if storeys:
+            storey_clause = (
+                f" Storeys present in the drawing: {', '.join(storeys)}"
+                + (f" (height code {code})" if code else "")
+                + ". Not every storey necessarily has labelled units."
+            )
+
         chunks.append(Chunk(
             text=(
                 f"Design unit schedule for project {self.job_id}: {len(units)} labelled unit(s) "
                 f"across {len(floor_order)} floor(s). Labelled area by floor (sum of each floor's "
                 f"unit AREA= callouts, not a geometry measurement): "
                 f"{'; '.join(floor_clauses) if floor_clauses else 'no units labelled'}."
-                f"{total_clause} This is distinct from any compliance-report built-up/coverage "
-                f"figure, which measures the building outline's greatest extent within the plot "
-                f"rather than summing labelled units."
+                f"{total_clause}{storey_clause} This is distinct from any compliance-report "
+                f"built-up/coverage figure, which measures the building outline's greatest extent "
+                f"within the plot rather than summing labelled units."
             ),
             metadata=self._meta("design_summary"),
         ))

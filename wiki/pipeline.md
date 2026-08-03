@@ -73,7 +73,7 @@ installed separately on every machine running the backend.
 - *Only placed geometry counts.* A DWG's block table is full of definitions that are never inserted
   — the sample defines **4,012** blocks and places **188**. The unreferenced remainder here was
   three other buildings' floor plans, and reading every definition inflated the report to 32 units /
-  2,616 m² (with an `office` use the plot does not have) instead of the plot's 10 units / 377.38 m².
+  2,616 m² (with an `office` use the plot does not have) instead of the plot's 10 units / 306.79 m².
   `iter_dwg_annotations` therefore walks only model space, the paper-space layouts, and the INSERT
   closure from them, with an all-blocks fallback if that yields nothing. Two traps: `CadImage.entities`
   is **not** model space (it held 100 entities where the `*Model_Space` *block* held 5,357), and
@@ -363,6 +363,44 @@ Net effect of the two fixes on the sample job: artifacts **3,082 MB → 301 MB (
   `api/routes.py`'s `_RAW_ARTIFACTS`/summary-file listings for auditability, matching `site_geometry.json`.
   Suite 264 passed / 1 skipped (up from 243). See `tests/test_rag_chunker.py`'s `TestDesignChunks` and
   `tests/test_api_compliance_flow.py`'s design.json tests.
+- **The per-floor number that fix delivered was itself wrong, and so were two of the ten unit areas
+  (2026-08-03, later the same day).** The plumbing above was correct; the schedule it carried was not.
+  Three defects, all in the "read a fact off neighbouring text" layer, all sharing one shape — a rule
+  that always produced an answer where the drawing does not state one. (1) `design/annotations.py`
+  inferred a unit's storey as the *lowest floor word anywhere in its owning block*. Aspose groups all
+  model-space text under one pseudo-block (`design/dwg_reader.py`'s `MODEL_SPACE`), and the sample's
+  model space names ground, mezzanine, first **and** roof — so all ten units, `MEZZANINE-01..04`
+  included, came out on the ground floor, and `design_summary` reported "across 1 floor(s)". The
+  giveaway is that the floor words pulled in are `MEZZ LVL` / `FIRST FLR LVL` — elevation datums on
+  the sections drawn beside the plans, not statements about which storey a unit sits on. Attribution
+  now reads **plan titles only** (`_plan_floors_in`), and only when a block titles exactly one
+  occupiable plan; a label naming its own storey (`_floor_named_by_label`) overrides that; anything
+  else resolves to unspecified with a warning. `_floors_in` deliberately still matches level datums —
+  `floors_present` and the `G+M+1` height code are derived from them and would lose the upper storeys
+  otherwise. (2) `_nearest` handed each unit label its closest `AREA=` callout with no exclusivity and
+  no distance bound. Measured on the sample: 8 callouts for 10 labelled units, so `AREA=50.91SQ.M` was
+  claimed by both SHOP-01 (0.9 away) and STORE (12.0 away, no callout of its own), `AREA=19.68SQ.M` by
+  both MEZZANINE-03 and STUDIO, one callout by three labels 110 units away in the elevation views, and
+  five service-space callouts (`6 SQM`, `9 SQM`) by nobody. `_mutual_nearest` now requires each to be
+  the other's nearest, which leaves a unit with no callout unpaired — deliberately unit-free, since an
+  absolute cutoff needs a drawing scale `dwg/parser.py` cannot resolve. **`total_unit_area_sqm` was
+  377.38 m² and is 306.79 m²**: 70.59 m² of it was one neighbour's area counted twice, and it was on
+  the PDF's "Total labelled area" row, not just in the chat. (3) `rag/chunker.py::_chunk_compliance`'s
+  `elif` chain read only the *measured* evidence conventions. Most municipal rules aren't measurements
+  — they compare a stated requirement against what the drawing shows, as a plain `required`/`observed`
+  pair — so **six of the eight findings** reached the retriever as a bare PASSED/FAILED with every
+  number stripped (permitted use, height code, corridor width, parking, mezzanine restriction, and the
+  certificate's own plot area). The pair is now appended rather than added as another branch, so
+  `R-PLOT-COVERAGE` keeps its measured areas *and* its stated requirement, and `_stated()` guards it on
+  `is not None` + non-empty so a `0.0` isn't dropped as falsy (the same slip `report/pdf.py` made once).
+  `_chunk_design` also now names `floors_present`, because which storeys *exist* is not derivable from
+  the unit list — the sample's first floor and roof carry no tenancy labels at all. Verified end to end
+  by re-reading the sample DWG and re-querying the live chat index: seven answers that were wrong or
+  refused ("the plot area is not specified in the context", from a report stating 645 m² twice) are now
+  correct, and `compliance_report.json` is byte-identical — no verdict depended on these fields.
+  **Known residual:** `STUDIO` still reads as ground floor. Model space titles only `GROUND FLOOR PLAN`,
+  while STUDIO's coordinates put it inside the mezzanine plan's cluster; separating co-located plans
+  needs spatial clustering, which is not built. Suite 286 passed / 1 skipped (up from 270).
 - **Retrieval accuracy fix (2026-07-28, branch `feature/account-persistence`): aggregate questions were
   silently wrong.** `HybridRetriever.retrieve()` (`rag/retriever.py`) does `collection.query.hybrid(...,
   limit=top_k)` with `top_k=8` — a fixed-size, pure-relevance-ranked window. `chunker.py` also emits a

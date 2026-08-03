@@ -4,7 +4,7 @@ The rule under test: only geometry actually *placed* in the drawing contributes 
 model space, paper-space layouts, and blocks reachable from them through INSERT references. The
 sample submission DWG defines 4,012 blocks but places only 188; reading every block definition
 pulled in three other buildings' floor plans and inflated the report (32 units / 2,616 m² instead
-of the plot's 10 units / 377.38 m²).
+of the plot's 10 units / 306.79 m²).
 
 Aspose's object model is stubbed here: these tests cover the traversal rules, not Aspose's parsing
 (which `test_dwg_parser.py` and the real-DWG integration test in `test_ole_rasters.py` cover).

@@ -872,3 +872,35 @@ Rewritten for the DWG/Aspose architecture in the same pass, matching `wiki/pipel
 Obsidian vault note (`IDCT/Projects/DWF-Compliance-System.md`) had the same staleness (last updated
 2026-07-28, correction banners bolted onto a body still describing the deleted architecture) and was
 also rewritten from scratch against current code.
+
+## [2026-08-03] ingest | Unit schedule was wrong in three ways, and the chat quoted all of them
+
+Read `design/annotations.py`, `design/dwg_reader.py`, `rag/chunker.py`, `rag/retriever.py`,
+`rag/generator.py`, `compliance/plot_engine.py`, `knowledge/builder.py`, `spatial/rooms.py`, and job
+`a8b4d1b8`'s artifacts, then re-read the sample DWG through Aspose to check the text layer directly
+and re-queried the live Weaviate index (under a scratch job id, deleted afterwards) to see what the
+assistant actually answers.
+
+Three defects fixed, all in the layer that reads a fact off neighbouring text, all the same shape: a
+rule that always produces an answer where the drawing states none. Unit storeys were inferred from
+the lowest floor word in the owning block, which on a sheet drawn in model space means every unit
+lands on the ground floor -- `MEZZANINE-01..04` included. `AREA=` callouts were assigned by nearest
+label with no exclusivity, so with 8 callouts for 10 units two units were handed a neighbour's area
+and `total_unit_area_sqm` was inflated from 306.79 m2 to 377.38 m2, on the PDF as well as in chat.
+And `_chunk_compliance` read only the measured evidence conventions, so six of the eight findings
+reached the retriever with every number stripped out -- the assistant answered "the plot area is not
+specified in the context" from a report that states 645 m2 twice. Details, measurements and the
+residual `STUDIO` caveat in `[[pipeline]]` section 4; `[[index]]`'s banner updated.
+
+Corrected the stale `10 units / 377.38 m2` figure where it was cited as the *right* answer for the
+placed-geometry fix (`[[pipeline]]` section 0, `design/dwg_reader.py`, `tests/test_dwg_reader_scope.py`)
+-- that fix's claim (10 units, not 32) still holds; only the area changed. Earlier log entries keep
+377.38 as written: they record what was believed at the time.
+
+Not fixed, and still open (found in the same pass, reported but out of scope): `knowledge/builder.py`
+reads `page_raw.get("entities")` where `page_semantic.json` stores `entity_ids`, so every `[page]`
+chunk says "approximately 0 entities"; `spatial/rooms.py::detect_openings` does no deduplication
+despite `[[pipeline]]` section 4 describing it as deduplicated, so the assistant reports 813 doors
+for a ten-unit building; `rag/retriever.py`'s always-include `fetch_objects` passes no `limit` and
+`unit` is not among the always-included types, so "list every unit" returned 7 of 10 without
+flagging it.

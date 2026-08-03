@@ -7,6 +7,25 @@ sources: []
 
 Synthesized project knowledge base for DWF-Compliance-System. Start here each session.
 
+**Latest, as of 2026-08-03: the unit schedule the chat assistant and the PDF both quote was wrong
+in three independent ways, and all three were rules that answered where the drawing states
+nothing.** Every unit was attributed to the ground floor (storey was read as the lowest floor word
+in the owning block, and Aspose puts all model-space text in one block — so the sample's sections
+contributed `MEZZ LVL`/`FIRST FLR LVL` and outvoted the plans); two of ten units carried a
+neighbour's area (8 `AREA=` callouts for 10 labelled units, assigned by nearest label with no
+exclusivity), making **`total_unit_area_sqm` 377.38 m² where it should be 306.79 m²**; and six of
+the eight compliance findings reached the retriever with every number stripped, because
+`_chunk_compliance` read only the *measured* evidence conventions and most municipal rules state a
+plain `required`/`observed` pair. Fixed by rules that can decline: plan-titles-only attribution,
+mutual-nearest area pairing, and an appended `required`/`observed` clause. Verified against the
+sample DWG and the live chat index — seven previously wrong or refused answers are now correct
+("the plot area is not specified in the context" → plot 9903, 645 m²), and
+`compliance_report.json` is byte-identical, since no verdict depended on these fields. Suite **286
+passed / 1 skipped**. Three related bugs found in the same pass are reported but **not** fixed:
+`page_entity_count` is always 0, `detect_openings` does no deduplication (813 doors for ten units),
+and the retriever's always-include fetch is unbounded and omits `unit`. See [[pipeline]] §4 and
+`wiki/log.md`.
+
 **Latest, as of 2026-07-29 (branch `feature/geometry-backed-compliance`): the compliance report uses
 the extraction pipeline's geometry for the first time, and the sample plot's setback rule flips from
 PASSED to FAILED as a result.** Until now *none* of `process_dwg.py`'s output reached the report —

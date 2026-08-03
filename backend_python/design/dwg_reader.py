@@ -145,7 +145,7 @@ def iter_dwg_annotations(cad_image: Any) -> Iterator[Annotation]:
     blocks but places only 188 of them. The unreferenced remainder are leftovers -- other
     buildings' floor plans, pasted in and deleted, or never purged -- and they are not part of the
     drawing. Reading every block definition instead pulled in three other buildings' worth of
-    units (32 units / 2,616 m² instead of this plot's 10 units / 377.38 m²), invented an `office`
+    units (32 units / 2,616 m² instead of this plot's 10 units / 306.79 m²), invented an `office`
     use the plot does not have, and picked a road width off an unplaced sheet.
 
     Note that `CadImage.entities` is *not* a sufficient root -- see the module docstring. Model and
