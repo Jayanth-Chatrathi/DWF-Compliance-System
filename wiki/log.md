@@ -1,5 +1,23 @@
 # Wiki log
 
+## [2026-08-03] lint | Physically deleted long-untracked dead directories; merge-reconciled with a concurrent cleanup
+
+Found that `backend_python/{dwfx,extractor,conversion,examples,fallback}` and the repo-root
+`dwf_extractor_cpp/` were still physically present on disk (as untracked `__pycache__`/build
+artifacts, 0 files under `git ls-files`) despite `CLAUDE.md`/`backend_python/README.md` claiming
+they'd been deleted on 2026-07-21/2026-07-28 — those dates only ever removed them from git
+tracking. Verified zero live imports via grep across `api/routes.py`, `process_dwg.py`, `flow/`,
+and `backend_python/tests/`, then deleted them for real, plus git-tracked legacy DXF-era CLI tools
+(`build_cad_model.py`, `build_relationships.py`, `pipeline/`, `compare_pipeline_runs.py`,
+`analyze_data.py`) and an empty untracked `docs/archive/` (singular — a naming-drift leftover from
+the real `docs/archived/` deletion). Pushing surfaced a merge conflict with a concurrent commit
+(`c5ee3fe`) that had independently deleted `analyze_data.py`/`compare_pipeline_runs.py` but asserted
+`build_cad_model.py`, `build_relationships.py`, and `pipeline/` are live, documented, standalone CLI
+tools — not dead. No test imports those three as modules (only the library they wrap,
+`cad.knowledge.KnowledgeBuilder`, is tested), but restored them per that commit's more specific
+documentation rather than override it. Corrected the deletion-date wording in `CLAUDE.md` and
+`backend_python/README.md` accordingly. Suite still 270 passed / 1 skipped after the merge.
+
 ## [2026-08-03] ingest | Chat/RAG-status false "not ingested" for jobs past the TTL sweep
 
 Investigated a user report that previously-completed, already-ingested jobs showed "Waiting for
@@ -824,3 +842,33 @@ the setback evidence and wording differ. Suite **254 passed / 1 skipped** (up fr
 new tests initially failed on my own wrong expectations, not the code: an obsolete assertion that
 `observed_m` is 0.0 (deliberately changed), and a fixture whose "tighter" storey was larger in area
 and so won coverage — corrected to a genuinely narrower one. Updated `wiki/pipeline.md` §4.
+
+## [2026-08-03] lint | CLAUDE.md's "deleted" list was wrong for 2 of 5 root scripts
+
+Prompted by a request to verify Obsidian/wiki notes match the current repo and that all code files
+are accounted for. `CLAUDE.md` claims `analyze_data.py` and `compare_pipeline_runs.py` were deleted
+2026-07-28 alongside the real W2D-era casualties (`verify_enrichment.py`, `generate_svg.py`,
+`generate_index.py`, `generate_all_svgs.py`, `cad/integration.py`). They weren't — both were still
+tracked in git, untouched since the 2026-07-14 initial commit. Checked, not assumed: `analyze_data.py`
+read `../output/cad_model.json` (the `output/` directory is long gone, confirmed nothing else
+references it) and `compare_pipeline_runs.py` (108 lines) was a superseded duplicate of the real,
+documented determinism tool `backend_python/pipeline/compare.py` (253 lines, invoked as
+`python -m pipeline.compare` per the Obsidian vault note and this repo's own history). Both genuinely
+dead; deleted now (`git rm`).
+
+The other three similarly-named root scripts CLAUDE.md's phrasing could be misread to include —
+`build_cad_model.py`, `build_relationships.py`, `analyze_unknowns.py` — are NOT dead: they're live
+standalone CLI wrappers around real, tested, currently-imported code (`cad.knowledge.KnowledgeBuilder`,
+`cad.unknowns.analyze_unknowns`, the latter also exercised directly by `tests/test_phase135.py`), and
+are documented as current tooling in both `backend_python/README.md` and `wiki/pipeline.md` §3.
+Confirmed by import-checking each and grepping for references before touching anything. `CLAUDE.md`
+updated to name only the five genuinely-deleted files and to flag the three lookalikes explicitly so
+this isn't miscategorized again.
+
+Separately, `backend_python/README.md`'s "Primary Architecture (Current)" section still described the
+DWF→CloudConvert→ezdxf pipeline and listed `conversion/`, `dwfx/`, `extractor/` as live directories —
+all three are deleted (confirmed via `git ls-files`, only stale local `__pycache__` remains on disk).
+Rewritten for the DWG/Aspose architecture in the same pass, matching `wiki/pipeline.md`. The
+Obsidian vault note (`IDCT/Projects/DWF-Compliance-System.md`) had the same staleness (last updated
+2026-07-28, correction banners bolted onto a body still describing the deleted architecture) and was
+also rewritten from scratch against current code.

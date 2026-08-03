@@ -72,13 +72,25 @@ discrepancy was that the two orchestrators had migrated at different times. Chec
 looking at before trusting any statement about "the pipeline"; `wiki/pipeline.md` §0 covers the flow
 and §1-5 cover `process_dwg.py`.
 
-`backend_python/dwfx/` and `backend_python/extractor/` (the DWF/DWFx readers) were **deleted
-2026-07-28** along with the W2D-era ad-hoc scripts that read the long-gone `output/` directory
-(`analyze_data.py`, `verify_enrichment.py`, `generate_svg.py`, `generate_index.py`,
-`generate_all_svgs.py`, `cad/integration.py`) and `backend_python/examples/`. An older W2D
-binary-opcode reverse-engineering pipeline was migrated away from on 2026-07-13 and deleted on
-2026-07-21 — see `wiki/known-issues-history.md` before assuming anything in `dwf_extractor_cpp/` is
-part of the live path.
+`backend_python/dwfx/` and `backend_python/extractor/` (the DWF/DWFx readers) were **removed from
+git tracking 2026-07-28** along with the W2D-era ad-hoc scripts that read the long-gone `output/`
+directory (`verify_enrichment.py`, `generate_svg.py`, `generate_index.py`, `generate_all_svgs.py`,
+`cad/integration.py`) and `backend_python/examples/`. An older W2D binary-opcode reverse-engineering
+pipeline was migrated away from on 2026-07-13 and removed from git tracking 2026-07-21 — see
+`wiki/known-issues-history.md` before assuming anything in `dwf_extractor_cpp/` is part of the live
+path. (Corrected 2026-08-03: `analyze_data.py` and `compare_pipeline_runs.py`, both leftover from the
+same era and reading the same long-gone `output/` directory, were mistakenly left off this list —
+they were only just deleted, not on 2026-07-28. `build_cad_model.py`, `build_relationships.py`, and
+`analyze_unknowns.py` are NOT dead despite similar names — they're live standalone CLI wrappers
+around `cad.knowledge.KnowledgeBuilder` / `cad.unknowns.analyze_unknowns`, documented in
+`backend_python/README.md` and `wiki/pipeline.md`; don't delete them on the assumption they match
+this pattern. Also corrected 2026-08-03: despite the dates above, `backend_python/dwfx/`,
+`backend_python/extractor/`, `backend_python/conversion/`, `backend_python/examples/`,
+`backend_python/fallback/` (including `fallback/w2d/`), and the repo-root `dwf_extractor_cpp/` were
+only ever removed from *git tracking* on those dates — the directories themselves lingered on disk
+as untracked `__pycache__`/build cruft the whole time, and were only physically deleted 2026-08-03.
+If you're checking whether one of these exists, `git ls-files <path>` is the reliable check, not a
+plain directory listing.)
 
 Corrections from the 2026-07-21 code-grounded lint pass (see `wiki/log.md`): `backend_python/
 regulations/` is not a code package (just an example config; real rules are in `compliance/rules.py`);
