@@ -24,7 +24,9 @@ DWG ─┬─ certificate images (embedded OLE)        → planning rules (Gemin
 
 ## Repository Layout
 
-- `backend_python/` - Core pipeline, CAD processing, determinism tools, tests, and API
+- `api/` - FastAPI server (`main.py`, `routes.py`, `auth.py`, `db.py`, `org.py`) — the HTTP layer
+  that calls into `backend_python/`
+- `backend_python/` - Core pipeline, CAD processing, RAG/chat, determinism tools, and tests
 - `frontend/` - React + Vite web UI
 - `data/` - Local input/job working area (git-ignored)
 - `wiki/` - Synthesized project knowledge base (start here for project context)
@@ -58,6 +60,8 @@ UI available at http://localhost:3000 | API docs at http://localhost:8000/docs
 - **Real-time Progress**: Live event streaming with confidence-based ETA
 - **Reproducibility Tools**: Built-in comparison and validation tooling
 - **Knowledge Graphs**: Entity relationships (connected, intersecting, parallel, perpendicular, near, overlaps, contains)
+- **RAG Chatbot**: Ask natural-language questions about an ingested design, with cited sources
+  (Weaviate + OpenAI) — see `GET /rag/status/{job_id}` and `POST /chat/{job_id}`
 
 ## Deterministic Processing
 
@@ -117,32 +121,46 @@ For determinism validation, always use `grid` or specify explicitly in compariso
 | `/process/{job_id}` | POST | Start processing the job |
 | `/status/{job_id}` | GET | Check job status and ETA |
 | `/events/{job_id}` | GET | Stream processing events (newline-delimited JSON) |
-| `/results/{job_id}` | GET | Get final results, artifacts, and run manifest |
+| `/results/{job_id}/summary` | GET | Cheap dashboard summary (entity counts, generated-file list) |
+| `/results/{job_id}/raw/{artifact}` | GET | Download one generated artifact (see Job Artifacts below) |
+| `/jobs` | GET | This org's previous scans, newest first. **Only returns fully-complete runs** by default — extraction finished, a compliance report generated, and RAG ingestion succeeded; a run that dead-ended partway through is hidden here (though never deleted) so it doesn't show up as a broken entry in Documents/Chat. Pass `?include_incomplete=true` to see everything, for debugging |
+| `/jobs/{job_id}/title` | PATCH | Rename a scan |
 
-There is also a RAG/query layer: `POST /chat/{job_id}`, `POST /query/{job_id}`,
-`GET /rag/status/{job_id}`.
+There is also a RAG/query layer: `POST /chat/{job_id}`, `GET /chat/{job_id}/history`,
+`POST /query/{job_id}`, `GET /rag/status/{job_id}`.
 
 ## Job Artifacts
 
-Each local job directory contains generated artifacts:
+Each local job directory contains generated artifacts (see `api/routes.py`'s `generated_files`
+map for the authoritative list — download any of them via `/results/{job_id}/raw/{key}`):
 
 ```
 data/jobs/{job_id}/
-  input.dwg                          # Original input
+  input.dwg                          # Original upload
   dxf_semantic.json                  # Parsed entities (name kept as a stable artifact contract)
-  cad_model.json                     # CAD model with pages and relationships
   entity_registry.json               # Entity ID mapping (deterministic UUIDs)
+  cad_model.json                     # CAD model with pages and relationships
   relation_graph.json                # Per-page relation edges
-  spatial_model.json                 # Normalized geometry with spatial index
-  knowledge_model.json               # Higher-level entity abstractions
-  compliance_report.json             # Compliance evaluation results
+  semantic/page_semantic.json        # Per-page semantic breakdown
+  building_spatial_model.json        # Normalized geometry with spatial index
+  building_knowledge_model.json      # Higher-level building knowledge model
+  knowledge_graph.json               # Entity relationship graph
+  design.json                        # Compliance flow's design model (design/dwg_reader.py)
+  site_geometry.json                 # Measured plot boundary/outline (setback/coverage evidence)
+  compliance_report.json             # Compliance evaluation results (from flow/, may be absent
+                                      # if the compliance flow failed — extraction still succeeds)
+  compliance_report.pdf              # Rendered compliance report
   processing_report.json             # Timing, benchmarks, error logs
-  run_manifest.json                  # Reproducibility metadata (new)
-  status.json                        # Current job status
-  events.json                        # Processing event log
+  run_manifest.json                  # Reproducibility metadata
+  status.json                        # Current job status/progress (scratch, TTL-swept)
+  events.json                        # Processing event log (scratch, TTL-swept)
+  rag_status.json                    # RAG ingestion status/chunk count (scratch, TTL-swept —
+                                      # falls back to a live Weaviate check once it's gone)
 ```
 
-`data/jobs/` is git-ignored. Keep only reference fixtures you actively use.
+`data/jobs/` is git-ignored and subject to a TTL sweep once durable data is captured elsewhere
+(compliance report → Postgres, chunks → Weaviate) — the scratch files above disappearing doesn't
+mean the job's data is gone. Keep only reference fixtures you actively use.
 
 ## Development
 

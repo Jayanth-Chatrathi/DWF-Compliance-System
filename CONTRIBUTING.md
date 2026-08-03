@@ -7,9 +7,12 @@
 ## Development Workflow
 
 1. Create a feature branch: `git checkout -b feature/your-feature`
-2. Make changes to the relevant subsystem (`api/`, `backend_python/`, `frontend/`) — note
-   `backend_python/fallback/w2d/` (old binary-parser era) and `dwf_extractor_cpp/` are confirmed dead,
-   not part of the live path; don't extend them
+2. Make changes to the relevant subsystem (`api/`, `backend_python/`, `frontend/`) — note that
+   `backend_python/{dwfx,extractor,conversion,examples,fallback}/` and the repo-root
+   `dwf_extractor_cpp/` no longer exist (deleted 2026-08-03, confirmed dead: zero live imports);
+   don't recreate them. `backend_python/build_cad_model.py`, `build_relationships.py`, and
+   `pipeline/` are standalone CLI tools, not dead despite not being imported by `process_dwg.py` —
+   see `backend_python/README.md`.
 3. Run tests and linters
 4. If spatial/relation engine changes were made, run determinism validation
 5. Submit pull request with clear description of changes
@@ -21,30 +24,38 @@ Any changes to room/opening detection, relation detection, or entity normalizati
 
 ### Before Submitting a PR:
 
-1. **Record a canonical run** on a test document:
+`pipeline.determinism` is a library (`RunManifest`, `write_manifest`, `load_manifest`,
+`create_manifest_from_report`), not a CLI — build a manifest from your own run's output and save
+it, as shown here and in the root `README.md`. `pipeline.compare` *is* a CLI, invoked via `-m`.
+
+1. **Record a canonical run** on a test document, then save its manifest:
 
 ```bash
 cd backend_python
 export DWG_SPATIAL_INDEX_BACKEND=grid  # Use same backend as CI
 export DWG_NORMALIZE_WORKERS=1
-python -m pipeline.determinism record \
-  --input ../data/test_sample.dwg \
-  --output-manifest /tmp/manifest_before_change.json
+python -c "
+from pipeline.determinism import create_manifest_from_report, write_manifest
+import json
+report = json.load(open('../data/jobs/<job_id>/processing_report.json'))
+manifest = create_manifest_from_report(
+    run_id='before_change',
+    normalized_page_count=len(report.get('entity_counts_per_page', {})),
+    entity_counts_per_page=report.get('entity_counts_per_page', {}),
+    relation_benchmarks=report.get('relation_benchmarks'),
+)
+write_manifest(manifest, '/tmp/manifest_before_change.json')
+"
 ```
 
 2. **Make your changes** to the relation engine or normalizer
 
-3. **Run the pipeline again** on the same test document (clear cache first):
+3. **Run the pipeline again** on the same test document (clear cache first) and repeat step 1
+   against the new job directory, writing `/tmp/manifest_after_change.json`:
 
 ```bash
-# Clear any residual state
 rm -rf ../data/jobs/*_temp
 rm -rf ../data/test_*
-
-# Run again
-python -m pipeline.determinism record \
-  --input ../data/test_sample.dwg \
-  --output-manifest /tmp/manifest_after_change.json
 ```
 
 4. **Compare the runs**:

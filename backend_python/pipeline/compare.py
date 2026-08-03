@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from determinism import RunManifest, load_manifest
+from .determinism import RunManifest, load_manifest
 
 
 @dataclass
@@ -229,7 +229,7 @@ if __name__ == '__main__':
             print(f"  {diff}")
         exit_code = 1
     else:
-        print("\n✓ Runs are equivalent (determinism validated)")
+        print("\n[OK] Runs are equivalent (determinism validated)")
         exit_code = 0
     
     # Optionally write report
