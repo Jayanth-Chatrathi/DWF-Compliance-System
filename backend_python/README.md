@@ -2,42 +2,60 @@
 
 ## Primary Architecture (Current)
 
-DWF -> CloudConvert API -> DXF -> ezdxf parser -> CAD entities -> CAD knowledge model -> compliance engine
+DWG-only, end to end — no CloudConvert, no DXF/DWF conversion step, no fallback readers. Two
+orchestrators live under `api/routes.py` and both run on every `/upload`:
+
+- `process_dwg.py` — reads the DWG via Aspose.CAD, builds the CAD/knowledge model
+  (`cad/`, `entity_store/`, `knowledge/`, `relations/`, `spatial/`, `dxf/`, `dwg/`,
+  `geometry/`).
+- `flow/` — a LangGraph pipeline that reads the design (`design/`) and municipal
+  certificates (`dwg/ole_rasters.py`, OCR via Gemini) to render the compliance report
+  (`compliance/`, `report/`).
+
+See the root `CLAUDE.md` and `wiki/pipeline.md` for the full pipeline writeup — this file only
+covers what lives directly under `backend_python/`.
 
 ## Directory Roles
 
-- conversion/
-  - Conversion interfaces and provider stubs for DWF -> DXF.
-  - Includes CloudConvert client interface scaffold (not implemented).
-- dxf/
-  - DXF parser interfaces, normalized entity models, layers, geometry, blocks.
-- pipeline/
-  - End-to-end orchestrator for conversion -> dxf parse -> CAD knowledge model.
-- cad/
-  - Core reusable CAD domain logic.
-  - Includes classifier, topology, spatial reasoning, evidence/provenance, relationship modeling.
-- build_cad_model.py
-  - Builds CAD knowledge model from normalized entity JSON input.
-- build_relationships.py
-  - Builds entity relationships and provenance traces from CAD model output.
-- dwfx/
-  - Optional container-discovery fallback support.
-- extractor/
-  - Optional legacy extraction fallback support.
-
-## Cleanup Policy
-
-- W2D reverse-engineering is deprecated and has been removed (was previously isolated under
-  fallback/w2d with zero live imports; deleted 2026-07-21 — see wiki/known-issues-history.md).
+- `cad/` — core reusable CAD domain logic: classifier, topology, spatial reasoning,
+  evidence/provenance, relationship modeling, `unknowns.py`.
+- `compliance/` — the compliance rule engine (`rules.py`) and `engine.py` that the LangGraph
+  flow calls into.
+- `design/` — reads the design (`dwg_reader.py`) and site geometry for the compliance flow.
+- `dwg/` — DWG-specific parsing helpers, including `ole_rasters.py` (reads embedded municipal
+  certificates out of the DWG's OLE2FRAME entities).
+- `dxf/` — DXF parser, entity models, layers, geometry, page segmentation — used by
+  `process_dwg.py` for the CAD/knowledge-model side, independent of the DWF/DXF-conversion
+  path (that path no longer exists).
+- `entity_store/`, `knowledge/`, `relations/`, `spatial/`, `geometry/` — CAD knowledge-model
+  build stages consumed by `process_dwg.py`.
+- `flow/` — the LangGraph compliance-report pipeline (`graph.py`, `nodes.py`).
+- `guidelines/` — planning-rule OCR extraction (`extractor.py`) used by the compliance flow.
+  Unrelated to any DWF/DXF extractor — name collision only.
+- `rag/` — the RAG/chatbot subsystem: `ingester.py`, `chunker.py`, `store.py` (Weaviate),
+  `engine.py` (query answering). Imported directly by `api/routes.py`.
+- `report/` — compliance PDF rendering (ReportLab).
+- `query/` — structured entity query support.
+- `regulations/` — a single example OCR-rules JSON config, not an importable package.
+- `schemas/` — reference JSON schemas (documentation, not imported by any Python code).
+- `domain_profiles.py` — resolves per-jurisdiction rule profiles; imported by `cad/classifier.py`
+  and `compliance/`.
+- `envvars.py` — the only sanctioned way to read `DWG_*`/legacy `DWF_*` env vars (see root
+  `CLAUDE.md`). Never call `os.getenv` directly for a renamed variable.
+- `analyze_unknowns.py` — standalone manual CLI over `cad/unknowns.py`; not wired into any
+  automated path, kept for ad hoc debugging.
+- `run_flow.py` — manual entry point to run the LangGraph compliance flow directly.
 
 ## Testing
 
-Run from backend_python:
+Run from `backend_python`:
 
 ```powershell
-python -m pytest tests
+..\.venv\Scripts\python -m pytest tests
 ```
 
 ## Notes
 
-If CloudConvert/DXF conversion fails for a document, fallback modules may be used only through explicit fallback workflows.
+There is no fallback/legacy extraction path anymore. If DWG reading or the compliance flow
+fails, the job either fails outright (extraction) or completes with no compliance report (flow
+failure is non-fatal by design — see `CLAUDE.md`).
