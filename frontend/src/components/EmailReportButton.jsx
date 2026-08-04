@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import api from "../apiClient";
+import { useLanguage } from "../i18n/LanguageContext";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -7,7 +8,9 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // implemented honestly as: download the PDF, then open the user's mail app
 // with the recipient/subject/body pre-filled and a reminder to attach the
 // file that just downloaded - not a silent server-side send.
-function EmailReportButton({ jobId, filenameHint, autoOpen, onAutoOpenHandled, label = "Email Report" }) {
+function EmailReportButton({ jobId, filenameHint, autoOpen, onAutoOpenHandled, label }) {
+  const { t } = useLanguage();
+  const displayLabel = label || t("emailReport.label");
   const [open, setOpen] = useState(false);
   const [email, setEmail] = useState("");
   const [sending, setSending] = useState(false);
@@ -30,7 +33,7 @@ function EmailReportButton({ jobId, filenameHint, autoOpen, onAutoOpenHandled, l
   async function handleSend() {
     const trimmed = email.trim();
     if (!EMAIL_RE.test(trimmed)) {
-      setError("Enter a valid email address.");
+      setError(t("emailReport.invalidEmail"));
       return;
     }
     setSending(true);
@@ -45,15 +48,12 @@ function EmailReportButton({ jobId, filenameHint, autoOpen, onAutoOpenHandled, l
       link.click();
       window.URL.revokeObjectURL(url);
 
-      const subject = encodeURIComponent(`Compliance Report — ${filenameHint || jobId}`);
-      const body = encodeURIComponent(
-        `Hi,\n\nThe compliance report has been downloaded to this computer as "${downloadName}" — ` +
-          `please attach it to this email before sending.\n\n`
-      );
+      const subject = encodeURIComponent(t("emailReport.mailSubject", { name: filenameHint || jobId }));
+      const body = encodeURIComponent(t("emailReport.mailBody", { filename: downloadName }));
       window.location.href = `mailto:${trimmed}?subject=${subject}&body=${body}`;
       close();
     } catch (err) {
-      setError(err?.response?.data?.detail || "Couldn't prepare the report for email.");
+      setError(err?.response?.data?.detail || t("emailReport.prepareFailed"));
     } finally {
       setSending(false);
     }
@@ -62,20 +62,19 @@ function EmailReportButton({ jobId, filenameHint, autoOpen, onAutoOpenHandled, l
   return (
     <>
       <button type="button" className="tab" onClick={() => setOpen(true)}>
-        {label}
+        {displayLabel}
       </button>
       {open && (
         <div className="modal-backdrop" onClick={close}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
-            <h3 className="modal-title">Email Compliance Report</h3>
+            <h3 className="modal-title">{t("emailReport.modalTitle")}</h3>
             <p className="muted" style={{ fontSize: "0.79rem", margin: "0 0 14px" }}>
-              Enter the recipient's email address. This downloads the PDF and opens your mail app
-              with it ready to attach.
+              {t("emailReport.modalDesc")}
             </p>
             <input
               type="email"
               className="modal-input"
-              placeholder="name@example.com"
+              placeholder={t("emailReport.placeholder")}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && handleSend()}
@@ -85,10 +84,10 @@ function EmailReportButton({ jobId, filenameHint, autoOpen, onAutoOpenHandled, l
             {error && <p className="modal-error">{error}</p>}
             <div className="modal-actions">
               <button type="button" className="button button-secondary" onClick={close} disabled={sending}>
-                Cancel
+                {t("common.cancel")}
               </button>
               <button type="button" className="button" onClick={handleSend} disabled={sending}>
-                {sending ? "Preparing…" : "Send"}
+                {sending ? t("emailReport.preparing") : t("common.send")}
               </button>
             </div>
           </div>

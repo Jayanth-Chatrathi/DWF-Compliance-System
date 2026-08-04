@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { supabase } from "../supabaseClient";
+import { useLanguage } from "../i18n/LanguageContext";
 
 // Client-side checklist for immediate feedback. The authoritative enforcement
 // still has to live in Supabase's own project settings (Authentication > Sign In /
@@ -8,11 +9,11 @@ import { supabase } from "../supabaseClient";
 // enforce anything server-side. Keep this list in sync with whatever is
 // configured there.
 const PASSWORD_RULES = [
-  { key: "length", label: "At least 8 characters", test: (pw) => pw.length >= 8 },
-  { key: "upper",  label: "One uppercase letter",   test: (pw) => /[A-Z]/.test(pw) },
-  { key: "lower",  label: "One lowercase letter",   test: (pw) => /[a-z]/.test(pw) },
-  { key: "number", label: "One number",             test: (pw) => /[0-9]/.test(pw) },
-  { key: "symbol", label: "One symbol (!@#$%...)",  test: (pw) => /[^A-Za-z0-9]/.test(pw) },
+  { key: "length", labelKey: "auth.passwordRuleLength", test: (pw) => pw.length >= 8 },
+  { key: "upper",  labelKey: "auth.passwordRuleUpper",   test: (pw) => /[A-Z]/.test(pw) },
+  { key: "lower",  labelKey: "auth.passwordRuleLower",   test: (pw) => /[a-z]/.test(pw) },
+  { key: "number", labelKey: "auth.passwordRuleNumber",  test: (pw) => /[0-9]/.test(pw) },
+  { key: "symbol", labelKey: "auth.passwordRuleSymbol",  test: (pw) => /[^A-Za-z0-9]/.test(pw) },
 ];
 
 function passwordMeetsAllRules(password) {
@@ -20,6 +21,7 @@ function passwordMeetsAllRules(password) {
 }
 
 function AuthForm() {
+  const { t } = useLanguage();
   const [mode, setMode] = useState("sign_in"); // "sign_in" | "sign_up"
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
@@ -51,7 +53,7 @@ async function handleForgotPassword(e) {
     if (error) {
       setError(error.message);
     } else {
-      setNotice("Password reset email sent — check your inbox.");
+      setNotice(t("auth.resetEmailSent"));
     }
   }
 
@@ -62,15 +64,15 @@ async function handleForgotPassword(e) {
 
     if (mode === "sign_up") {
       if (!firstName.trim()) {
-        setError("First name is required.");
+        setError(t("auth.firstNameRequired"));
         return;
       }
       if (password !== confirmPassword) {
-        setError("Passwords do not match.");
+        setError(t("auth.passwordsDontMatch"));
         return;
       }
       if (!passwordMeetsAllRules(password)) {
-        setError("Password does not meet all requirements below.");
+        setError(t("auth.passwordRequirementsUnmet"));
         return;
       }
     }
@@ -93,7 +95,7 @@ async function handleForgotPassword(e) {
       if (error) {
         setError(error.message);
       } else if (!data.session) {
-        setNotice("Account created! Check your email to confirm before signing in.");
+        setNotice(t("auth.accountCreated"));
       }
       return;
     }
@@ -105,10 +107,10 @@ async function handleForgotPassword(e) {
 
   return (
     <div className="auth-card reveal-card" style={{ "--delay": "0ms" }}>
-      <p className="landing-kicker">DWF Compliance Analyzer</p>
-      <h2 className="auth-title">Welcome</h2>
+      <p className="landing-kicker">{t("auth.appName")}</p>
+      <h2 className="auth-title">{t("auth.welcome")}</h2>
 
-      <div className="auth-tabs" role="tablist" aria-label="Authentication mode">
+      <div className="auth-tabs" role="tablist" aria-label={t("auth.modeAria")}>
         <button
           type="button"
           role="tab"
@@ -116,7 +118,7 @@ async function handleForgotPassword(e) {
           className={`auth-tab ${mode === "sign_in" ? "auth-tab-active" : ""}`}
           onClick={() => switchMode("sign_in")}
         >
-          Sign In
+          {t("auth.signIn")}
         </button>
         <button
           type="button"
@@ -125,13 +127,13 @@ async function handleForgotPassword(e) {
           className={`auth-tab ${mode === "sign_up" ? "auth-tab-active" : ""}`}
           onClick={() => switchMode("sign_up")}
         >
-          Sign Up
+          {t("auth.signUp")}
         </button>
       </div>
 
       {showForgotPassword ? (
         <form onSubmit={handleForgotPassword} className="auth-form">
-          <label htmlFor="auth-email-forgot">Email</label>
+          <label htmlFor="auth-email-forgot">{t("auth.email")}</label>
           <input
             id="auth-email-forgot"
             className="search"
@@ -146,7 +148,7 @@ async function handleForgotPassword(e) {
           {notice ? <p className="auth-message auth-message-ok">{notice}</p> : null}
 
           <button type="submit" className="button auth-submit" disabled={loading}>
-            {loading ? "..." : "Send reset link"}
+            {loading ? "..." : t("auth.sendResetLink")}
           </button>
           <button
             type="button"
@@ -161,7 +163,7 @@ async function handleForgotPassword(e) {
               textDecoration: "underline",
             }}
           >
-            Back to sign in
+            {t("auth.backToSignIn")}
           </button>
         </form>
       ) : (
@@ -169,7 +171,7 @@ async function handleForgotPassword(e) {
         {mode === "sign_up" && (
           <div className="auth-name-row">
             <div>
-              <label htmlFor="auth-first-name">First Name</label>
+              <label htmlFor="auth-first-name">{t("auth.firstName")}</label>
               <input
                 id="auth-first-name"
                 className="search"
@@ -182,7 +184,7 @@ async function handleForgotPassword(e) {
               />
             </div>
             <div>
-              <label htmlFor="auth-last-name">Last Name <span className="muted">(optional)</span></label>
+              <label htmlFor="auth-last-name">{t("auth.lastName")} <span className="muted">{t("auth.optional")}</span></label>
               <input
                 id="auth-last-name"
                 className="search"
@@ -196,7 +198,7 @@ async function handleForgotPassword(e) {
           </div>
         )}
 
-        <label htmlFor="auth-email">Email</label>
+        <label htmlFor="auth-email">{t("auth.email")}</label>
         <input
           id="auth-email"
           className="search"
@@ -207,7 +209,7 @@ async function handleForgotPassword(e) {
           required
         />
 
-        <label htmlFor="auth-password">Password</label>
+        <label htmlFor="auth-password">{t("auth.password")}</label>
         <input
           id="auth-password"
           className="search"
@@ -227,19 +229,19 @@ async function handleForgotPassword(e) {
               border: "none",
               color: "var(--muted)",
               fontSize: "0.78rem",
-              textAlign: "right",
+              textAlign: "end",
               cursor: "pointer",
               padding: "2px 0",
               textDecoration: "underline",
             }}
           >
-            Forgot password?
+            {t("auth.forgotPassword")}
           </button>
         )}
 
         {mode === "sign_up" && (
           <>
-            <label htmlFor="auth-confirm-password">Confirm Password</label>
+            <label htmlFor="auth-confirm-password">{t("auth.confirmPassword")}</label>
             <input
               id="auth-confirm-password"
               className="search"
@@ -256,7 +258,7 @@ async function handleForgotPassword(e) {
                 const met = rule.test(password);
                 return (
                   <li key={rule.key} className={met ? "password-rule-met" : "password-rule-unmet"}>
-                    <span aria-hidden="true">{met ? "✓" : "○"}</span> {rule.label}
+                    <span aria-hidden="true">{met ? "✓" : "○"}</span> {t(rule.labelKey)}
                   </li>
                 );
               })}
@@ -268,7 +270,7 @@ async function handleForgotPassword(e) {
         {notice ? <p className="auth-message auth-message-ok">{notice}</p> : null}
 
         <button type="submit" className="button auth-submit" disabled={loading}>
-          {loading ? "..." : mode === "sign_up" ? "Create Account" : "Sign In"}
+          {loading ? "..." : mode === "sign_up" ? t("auth.createAccount") : t("auth.signIn")}
         </button>
       </form>
       )}

@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { supabase } from "../supabaseClient";
+import { useLanguage } from "../i18n/LanguageContext";
 
 function ResetPasswordForm({ onDone }) {
+  const { t } = useLanguage();
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -21,10 +23,10 @@ function ResetPasswordForm({ onDone }) {
 
   return (
     <div className="auth-card reveal-card" style={{ "--delay": "0ms" }}>
-      <p className="landing-kicker">DWF Compliance Analyzer</p>
-      <h2 className="auth-title">Set a new password</h2>
+      <p className="landing-kicker">{t("auth.appName")}</p>
+      <h2 className="auth-title">{t("resetPassword.title")}</h2>
       <form onSubmit={handleSubmit} className="auth-form">
-        <label htmlFor="new-password">New password</label>
+        <label htmlFor="new-password">{t("resetPassword.newPassword")}</label>
         <input
           id="new-password"
           className="search"
@@ -36,7 +38,7 @@ function ResetPasswordForm({ onDone }) {
         />
         {error ? <p className="auth-message auth-message-error">{error}</p> : null}
         <button type="submit" className="button auth-submit" disabled={loading}>
-          {loading ? "..." : "Update password"}
+          {loading ? "..." : t("resetPassword.updatePassword")}
         </button>
       </form>
     </div>

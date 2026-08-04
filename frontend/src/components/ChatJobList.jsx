@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import api from "../apiClient";
+import { useLanguage } from "../i18n/LanguageContext";
 
-function formatTimestamp(iso) {
-  if (!iso) return "Unknown date";
+function formatTimestamp(iso, t) {
+  if (!iso) return t("common.unknownDate");
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "Unknown date";
+  if (Number.isNaN(d.getTime())) return t("common.unknownDate");
   return d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 }
 
@@ -12,6 +13,7 @@ function formatTimestamp(iso) {
 // reopen its (persisted, see api/db.py chat_messages) conversation instead of
 // only ever being able to chat about whatever was just uploaded this session.
 function ChatJobList({ activeJobId, onSelect, refreshKey }) {
+  const { t } = useLanguage();
   const [state, setState] = useState({ loading: true, error: null, scans: [] });
 
   useEffect(() => {
@@ -24,20 +26,20 @@ function ChatJobList({ activeJobId, onSelect, refreshKey }) {
       })
       .catch((err) => {
         if (cancelled) return;
-        setState({ loading: false, error: err?.response?.data?.detail || "Failed to load scans.", scans: [] });
+        setState({ loading: false, error: err?.response?.data?.detail || t("scanList.failedToLoad"), scans: [] });
       });
     return () => { cancelled = true; };
-  }, [refreshKey]);
+  }, [refreshKey, t]);
 
   return (
     <div className="chat-sidebar">
-      <h3 className="chat-sidebar-title">Previous Runs</h3>
+      <h3 className="chat-sidebar-title">{t("chatSidebar.title")}</h3>
       {state.loading ? (
-        <p className="muted" style={{ fontSize: "0.78rem" }}>Loading...</p>
+        <p className="muted" style={{ fontSize: "0.78rem" }}>{t("common.loading")}</p>
       ) : state.error ? (
         <p className="muted" style={{ fontSize: "0.78rem" }}>{state.error}</p>
       ) : !state.scans.length ? (
-        <p className="muted" style={{ fontSize: "0.78rem" }}>No scans yet. Run a file from Dashboard first.</p>
+        <p className="muted" style={{ fontSize: "0.78rem" }}>{t("scanList.empty")}</p>
       ) : (
         <div className="chat-sidebar-list">
           {state.scans.map((scan) => {
@@ -52,7 +54,7 @@ function ChatJobList({ activeJobId, onSelect, refreshKey }) {
                 disabled={!clickable}
               >
                 <span className="chat-sidebar-item-name">{scan.title || scan.filename}</span>
-                <span className="chat-sidebar-item-date">{formatTimestamp(scan.created_at)}</span>
+                <span className="chat-sidebar-item-date">{formatTimestamp(scan.created_at, t)}</span>
               </button>
             );
           })}

@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import api from "../apiClient";
+import { useLanguage } from "../i18n/LanguageContext";
 // Email feature disabled for demo - see EmailReportButton.jsx
 // import EmailReportButton from "./EmailReportButton";
 
 function ScanDetail({ jobId, onBack }) {
+  const { t } = useLanguage();
   const [report, setReport] = useState({ loading: true, error: null, pdfUrl: null });
 
   useEffect(() => {
@@ -20,7 +22,7 @@ function ScanDetail({ jobId, onBack }) {
       })
       .catch((err) => {
         if (!cancelled) {
-          setReport({ loading: false, error: err?.response?.data?.detail || "Compliance report not available for this scan.", pdfUrl: null });
+          setReport({ loading: false, error: err?.response?.data?.detail || t("scanDetail.notAvailable"), pdfUrl: null });
         }
       });
 
@@ -28,7 +30,7 @@ function ScanDetail({ jobId, onBack }) {
       cancelled = true;
       if (objectUrl) window.URL.revokeObjectURL(objectUrl);
     };
-  }, [jobId]);
+  }, [jobId, t]);
 
   function downloadPdf() {
     api
@@ -41,23 +43,23 @@ function ScanDetail({ jobId, onBack }) {
         link.click();
         window.URL.revokeObjectURL(url);
       })
-      .catch(() => setReport((prev) => ({ ...prev, error: "PDF not available for this scan." })));
+      .catch(() => setReport((prev) => ({ ...prev, error: t("scanDetail.pdfNotAvailable") })));
   }
 
   return (
     <div>
       <button type="button" className="tab" onClick={onBack} style={{ marginBottom: "14px" }}>
-        ← Back to scans
+        {t("scanDetail.backToScans")}
       </button>
 
       <div className="layout scan-detail-layout">
         <section>
           <div style={{ display: "flex", alignItems: "center", gap: "10px", margin: "0 0 10px" }}>
-            <h3 style={{ margin: 0, fontSize: "0.9rem" }}>Compliance Report</h3>
+            <h3 style={{ margin: 0, fontSize: "0.9rem" }}>{t("scanDetail.title")}</h3>
             {!report.loading && !report.error && (
               <>
                 <button type="button" className="tab" onClick={downloadPdf}>
-                  Download PDF
+                  {t("scanDetail.downloadPdf")}
                 </button>
                 {/* Email feature disabled for demo - see EmailReportButton.jsx
                 <EmailReportButton jobId={jobId} />
@@ -66,12 +68,12 @@ function ScanDetail({ jobId, onBack }) {
             )}
           </div>
           {report.loading ? (
-            <p className="muted" style={{ fontSize: "0.82rem" }}>Loading compliance report...</p>
+            <p className="muted" style={{ fontSize: "0.82rem" }}>{t("scanDetail.loading")}</p>
           ) : report.error ? (
             <p className="muted" style={{ fontSize: "0.82rem" }}>{report.error}</p>
           ) : (
             <div className="plan-review-frame">
-              <iframe title="Compliance Report PDF" src={report.pdfUrl} className="pdf-frame" />
+              <iframe title={t("scanDetail.pdfIframeTitle")} src={report.pdfUrl} className="pdf-frame" />
             </div>
           )}
         </section>

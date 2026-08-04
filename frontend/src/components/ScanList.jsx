@@ -1,17 +1,12 @@
 import { useEffect, useState } from "react";
 import api from "../apiClient";
+import { useLanguage } from "../i18n/LanguageContext";
+import { statusLabel } from "../i18n/format";
 
-const STATUS_LABELS = {
-  completed: "completed",
-  processing: "processing",
-  uploaded: "uploaded",
-  failed: "failed",
-};
-
-function formatTimestamp(iso) {
-  if (!iso) return "Unknown date";
+function formatTimestamp(iso, t) {
+  if (!iso) return t("common.unknownDate");
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "Unknown date";
+  if (Number.isNaN(d.getTime())) return t("common.unknownDate");
   return d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 }
 
@@ -24,6 +19,7 @@ function PencilIcon() {
 }
 
 function ScanList({ onSelect }) {
+  const { t, lang } = useLanguage();
   const [state, setState] = useState({ loading: true, error: null, scans: [] });
   const [editingId, setEditingId] = useState(null);
   const [editValue, setEditValue] = useState("");
@@ -39,10 +35,10 @@ function ScanList({ onSelect }) {
       })
       .catch((err) => {
         if (cancelled) return;
-        setState({ loading: false, error: err?.response?.data?.detail || "Failed to load scans.", scans: [] });
+        setState({ loading: false, error: err?.response?.data?.detail || t("scanList.failedToLoad"), scans: [] });
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [t]);
 
   function startEdit(e, scan) {
     e.stopPropagation();
@@ -70,20 +66,20 @@ function ScanList({ onSelect }) {
       setEditingId(null);
       setEditValue("");
     } catch (err) {
-      setState((prev) => ({ ...prev, error: err?.response?.data?.detail || "Failed to rename." }));
+      setState((prev) => ({ ...prev, error: err?.response?.data?.detail || t("scanList.failedToRename") }));
     } finally {
       setSaving(false);
     }
   }
 
   if (state.loading) {
-    return <p className="muted" style={{ fontSize: "0.82rem" }}>Loading previous scans...</p>;
+    return <p className="muted" style={{ fontSize: "0.82rem" }}>{t("scanList.loading")}</p>;
   }
   if (state.error && !state.scans.length) {
     return <p className="muted" style={{ fontSize: "0.82rem" }}>{state.error}</p>;
   }
   if (!state.scans.length) {
-    return <p className="muted" style={{ fontSize: "0.82rem" }}>No scans yet. Run a file from Dashboard first.</p>;
+    return <p className="muted" style={{ fontSize: "0.82rem" }}>{t("scanList.empty")}</p>;
   }
 
   return (
@@ -91,10 +87,10 @@ function ScanList({ onSelect }) {
       <table className="schedule">
         <thead>
           <tr>
-            <th>No.</th>
-            <th>Run Title</th>
-            <th>Date</th>
-            <th>Status</th>
+            <th>{t("scanList.colNo")}</th>
+            <th>{t("scanList.colRunTitle")}</th>
+            <th>{t("scanList.colDate")}</th>
+            <th>{t("scanList.colStatus")}</th>
             <th></th>
           </tr>
         </thead>
@@ -127,8 +123,8 @@ function ScanList({ onSelect }) {
                         autoFocus
                         disabled={saving}
                       />
-                      <button type="button" className="tab" onClick={(e) => saveEdit(e, scan.job_id)} disabled={saving}>Save</button>
-                      <button type="button" className="tab" onClick={cancelEdit} disabled={saving}>Cancel</button>
+                      <button type="button" className="tab" onClick={(e) => saveEdit(e, scan.job_id)} disabled={saving}>{t("common.save")}</button>
+                      <button type="button" className="tab" onClick={cancelEdit} disabled={saving}>{t("common.cancel")}</button>
                     </div>
                   ) : (
                     <span className="doc-name-row">
@@ -138,8 +134,8 @@ function ScanList({ onSelect }) {
                           type="button"
                           className="scan-title-edit-btn"
                           onClick={(e) => startEdit(e, scan)}
-                          aria-label="Rename run"
-                          title="Rename"
+                          aria-label={t("scanList.renameAria")}
+                          title={t("scanList.renameTitle")}
                         >
                           <PencilIcon />
                         </button>
@@ -148,10 +144,10 @@ function ScanList({ onSelect }) {
                     </span>
                   )}
                 </td>
-                <td className="doc-path">{formatTimestamp(scan.created_at)}</td>
+                <td className="doc-path">{formatTimestamp(scan.created_at, t)}</td>
                 <td>
                   <span className={`progress-pill pill-${scan.status}`}>
-                    {STATUS_LABELS[scan.status] || scan.status}
+                    {statusLabel(lang, scan.status)}
                     {scan.status === "processing" ? ` · ${scan.progress}%` : ""}
                   </span>
                 </td>

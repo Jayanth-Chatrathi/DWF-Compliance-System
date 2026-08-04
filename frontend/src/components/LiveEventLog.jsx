@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useLanguage } from "../i18n/LanguageContext";
 
 function fmtTime(value) {
   if (!value) return "";
@@ -8,6 +9,7 @@ function fmtTime(value) {
 }
 
 function LiveEventLog({ events }) {
+  const { t } = useLanguage();
   const listRef    = useRef(null);
   const [autoScroll, setAutoScroll] = useState(true);
 
@@ -38,11 +40,11 @@ function LiveEventLog({ events }) {
 
   return (
     <section className="card">
-      <h2>Activity Log</h2>
+      <h2>{t("eventLog.title")}</h2>
       <div className="event-log-wrap" ref={listRef} onScroll={handleScroll}>
         {sorted.length === 0 ? (
           <p className="muted" style={{ padding: "12px", margin: 0, fontSize: "0.78rem" }}>
-            No events yet. Start a job to stream backend activity.
+            {t("eventLog.empty")}
           </p>
         ) : (
           sorted.map((evt) => (
@@ -53,7 +55,7 @@ function LiveEventLog({ events }) {
                 <span style={{ opacity: 0.5 }}>#{evt.seq}</span>
               </div>
               <div className="event-message">{evt.message}</div>
-              {evt.stage ? <div className="event-stage">stage: {evt.stage}</div> : null}
+              {evt.stage ? <div className="event-stage">{t("eventLog.stagePrefix", { stage: evt.stage })}</div> : null}
             </div>
           ))
         )}
@@ -61,7 +63,7 @@ function LiveEventLog({ events }) {
       {!autoScroll && sorted.length > 0 && (
         <div className="event-log-controls">
           <button type="button" className="button button-secondary" style={{ fontSize: "0.76rem", padding: "5px 12px" }} onClick={resumeLive}>
-            Jump to Live
+            {t("eventLog.jumpToLive")}
           </button>
         </div>
       )}

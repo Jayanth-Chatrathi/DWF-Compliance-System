@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useLanguage } from "../i18n/LanguageContext";
 
 function defaultTitleFromFilename(filename) {
   if (!filename) return "";
@@ -33,6 +34,7 @@ function SpinnerIcon() {
 }
 
 function FileUpload({ selectedFile, onFileSelected, onUpload, disabled, emailOnComplete, onEmailOnCompleteChange }) {
+  const { t } = useLanguage();
   const inputRef = useRef(null);
   const [isDragActive, setIsDragActive] = useState(false);
   const [titleModalOpen, setTitleModalOpen] = useState(false);
@@ -77,7 +79,7 @@ function FileUpload({ selectedFile, onFileSelected, onUpload, disabled, emailOnC
 
   return (
     <section className="card upload-card">
-      <h2>Drawing Intake</h2>
+      <h2>{t("upload.title")}</h2>
 
       <div
         className={`dropzone${isDragActive ? " dropzone-active" : ""}${disabled ? " dropzone-disabled" : ""}`}
@@ -88,11 +90,11 @@ function FileUpload({ selectedFile, onFileSelected, onUpload, disabled, emailOnC
         role="button"
         tabIndex={disabled ? -1 : 0}
         onKeyDown={(e) => e.key === "Enter" && chooseFile()}
-        aria-label="Drop DWG file here or click to browse"
+        aria-label={t("upload.dropAria")}
       >
         <UploadCloudIcon />
-        <p className="dropzone-title">{isDragActive ? "Release to intake" : "Drop your DWG file here"}</p>
-        <small className="dropzone-subtitle">.DWG only · extracted to semantic JSON</small>
+        <p className="dropzone-title">{isDragActive ? t("upload.releaseToIntake") : t("upload.dropHere")}</p>
+        <small className="dropzone-subtitle">{t("upload.subtitle")}</small>
         <button
           type="button"
           className="button button-secondary"
@@ -100,7 +102,7 @@ function FileUpload({ selectedFile, onFileSelected, onUpload, disabled, emailOnC
           onClick={(e) => { e.stopPropagation(); chooseFile(); }}
           disabled={disabled}
         >
-          Browse Files
+          {t("upload.browseFiles")}
         </button>
         <input
           ref={inputRef}
@@ -127,7 +129,7 @@ function FileUpload({ selectedFile, onFileSelected, onUpload, disabled, emailOnC
 
       <div className="upload-footer">
         <span className="file-chip">
-          {selectedFile ? <><FileIcon />{selectedFile.name}</> : <span style={{ color: "var(--muted-2)", fontStyle: "italic" }}>No file selected</span>}
+          {selectedFile ? <><FileIcon />{selectedFile.name}</> : <span style={{ color: "var(--muted-2)", fontStyle: "italic" }}>{t("upload.noFileSelected")}</span>}
         </span>
         <button
           type="button"
@@ -136,16 +138,16 @@ function FileUpload({ selectedFile, onFileSelected, onUpload, disabled, emailOnC
           disabled={!selectedFile || disabled}
           style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
         >
-          {disabled ? <><SpinnerIcon />Processing…</> : "Launch Pipeline"}
+          {disabled ? <><SpinnerIcon />{t("upload.processing")}</> : t("upload.launchPipeline")}
         </button>
       </div>
 
       {titleModalOpen && (
         <div className="modal-backdrop" onClick={() => setTitleModalOpen(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <h3 className="modal-title">Name this run</h3>
+            <h3 className="modal-title">{t("upload.nameThisRun")}</h3>
             <p className="muted" style={{ fontSize: "0.78rem", margin: "0 0 12px" }}>
-              You can rename it later from the Documents tab.
+              {t("upload.renameHint")}
             </p>
             <input
               type="text"
@@ -154,12 +156,12 @@ function FileUpload({ selectedFile, onFileSelected, onUpload, disabled, emailOnC
               onChange={(e) => setTitleValue(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && confirmUpload()}
               autoFocus
-              placeholder="Run title"
+              placeholder={t("upload.runTitlePlaceholder")}
             />
             <div className="modal-actions">
-              <button type="button" className="tab" onClick={() => setTitleModalOpen(false)}>Cancel</button>
+              <button type="button" className="tab" onClick={() => setTitleModalOpen(false)}>{t("common.cancel")}</button>
               <button type="button" className="button" onClick={confirmUpload} disabled={!titleValue.trim()}>
-                Launch Pipeline
+                {t("upload.launchPipeline")}
               </button>
             </div>
           </div>

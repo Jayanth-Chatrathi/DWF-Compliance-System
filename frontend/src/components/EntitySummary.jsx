@@ -1,8 +1,11 @@
+import { useLanguage } from "../i18n/LanguageContext";
+
 // Entity breakdown rendered as a drafting "schedule" — the same table
 // convention as a real door/window schedule on a drawing sheet: an index
 // column, a ruled header, and a quantity column, rather than a grid of
 // glossy tiles.
 function EntitySummary({ results }) {
+  const { t } = useLanguage();
   const totalEntities = results?.entity_count || results?.total_entities || 0;
   const types         = results?.global_type_counts || {};
   const entries        = Object.entries(types).sort((a, b) => b[1] - a[1]);
@@ -10,12 +13,12 @@ function EntitySummary({ results }) {
 
   return (
     <section className="card">
-      <h2>Entity Schedule</h2>
+      <h2>{t("entitySummary.title")}</h2>
 
       {totalEntities > 0 ? (
         <>
           <p className="kpi">{totalEntities.toLocaleString()}</p>
-          <p className="kpi-sub">Total Entities Extracted</p>
+          <p className="kpi-sub">{t("entitySummary.totalExtracted")}</p>
         </>
       ) : null}
 
@@ -24,10 +27,10 @@ function EntitySummary({ results }) {
           <table className="schedule">
             <thead>
               <tr>
-                <th>No.</th>
-                <th>Entity Type</th>
-                <th>Distribution</th>
-                <th style={{ textAlign: "right" }}>Qty</th>
+                <th>{t("entitySummary.colNo")}</th>
+                <th>{t("entitySummary.colType")}</th>
+                <th>{t("entitySummary.colDistribution")}</th>
+                <th style={{ textAlign: "end" }}>{t("entitySummary.colQty")}</th>
               </tr>
             </thead>
             <tbody>
@@ -48,7 +51,7 @@ function EntitySummary({ results }) {
         </div>
       ) : (
         <p className="muted" style={{ fontSize: "0.81rem", margin: 0 }}>
-          Run processing to view the entity breakdown.
+          {t("entitySummary.empty")}
         </p>
       )}
     </section>

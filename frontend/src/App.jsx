@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import api from "./apiClient";
+import { useLanguage } from "./i18n/LanguageContext";
+import { formatEtaDuration, formatSourcesCount, statusLabel } from "./i18n/format";
 import EntitySummary from "./components/EntitySummary";
 import DownloadableFiles from "./components/DownloadableFiles";
 import FileUpload from "./components/FileUpload";
@@ -32,17 +34,10 @@ const GREETINGS = [
 ];
 
 const MENU_ITEMS = [
-  { key: PAGES.HOME,     label: "Dashboard",    short: "H" },
-  { key: PAGES.DOCS,     label: "Documents",    short: "D" },
-  { key: PAGES.CHAT,     label: "Chat",         short: "C" },
+  { key: PAGES.HOME, labelKey: "common.dashboard", short: "H" },
+  { key: PAGES.DOCS, labelKey: "common.documents", short: "D" },
+  { key: PAGES.CHAT, labelKey: "common.chat",      short: "C" },
 ];
-
-const PAGE_LABELS = {
-  [PAGES.HOME]:    "Dashboard",
-  [PAGES.DOCS]:    "Documents",
-  [PAGES.CHAT]:    "Design Chat",
-  [PAGES.PROFILE]: "Profile",
-};
 
 /* ── SVG Icon Components ── */
 function IconHome()     { return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>; }
@@ -73,32 +68,21 @@ function titleBlockStatusClass(status) {
   return "";
 }
 
-function formatEtaDuration(totalSeconds) {
-  const safeSeconds = Math.max(0, Math.round(totalSeconds));
-  const minutes = Math.ceil(safeSeconds / 60);
-  if (minutes < 1) return "< 1 min";
-  if (minutes < 60) return `~${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  const remainingMinutes = minutes % 60;
-  if (remainingMinutes === 0) return `~${hours}h`;
-  return `~${hours}h ${remainingMinutes}m`;
-}
-
 // The landing page's greeting used to read a name typed once into a Profile
 // "Display Name" field and cached in localStorage forever - it never cleared on
 // sign-out, so a signed-out visitor on a shared machine would still see the last
 // signed-in user's name. Deriving it fresh from the current session instead means
-// it's always tied to who's actually logged in right now (falls back to "User"
-// once session is null, i.e. right after sign-out).
-function deriveFirstNameFromSession(session) {
+// it's always tied to who's actually logged in right now (falls back to the
+// generic "user" placeholder once session is null, i.e. right after sign-out).
+function deriveFirstNameFromSession(session, fallback) {
   const user = session?.user;
-  if (!user) return "User";
+  if (!user) return fallback;
   const meta = user.user_metadata || {};
   const metaName = String(meta.full_name || meta.name || meta.first_name || "").trim();
   if (metaName) return metaName.split(/\s+/)[0];
   const localPart = String(user.email || "").split("@")[0] || "";
   const first = localPart.split(/[._-]+/)[0] || localPart;
-  return first ? first.charAt(0).toUpperCase() + first.slice(1) : "User";
+  return first ? first.charAt(0).toUpperCase() + first.slice(1) : fallback;
 }
 
 // Same idea as a browser/download-manager's "time remaining": track
@@ -109,17 +93,17 @@ function deriveFirstNameFromSession(session) {
 // that the full pipeline stopped emitting once whole-drawing relationship
 // detection was moved out of the per-page pass, so it was permanently stuck
 // on "Calculating...").
-function estimateEta(statusData, progressSamples) {
+function estimateEta(statusData, progressSamples, lang, t) {
   if (statusData?.status !== "processing") return null;
 
   const progress = statusData?.progress ?? 0;
   const samples = Array.isArray(progressSamples) ? progressSamples : [];
 
   if (progress <= 0 || samples.length < 2) {
-    return { text: "Calculating...", seconds: null, confidence: { score: 0.15, label: "Low", sampleCount: samples.length } };
+    return { text: t("eta.calculating"), seconds: null, confidence: { score: 0.15, label: t("eta.confidenceLow"), sampleCount: samples.length } };
   }
   if (progress >= 100) {
-    return { text: "Almost done", seconds: 0, confidence: { score: 1, label: "High", sampleCount: samples.length } };
+    return { text: t("eta.almostDone"), seconds: 0, confidence: { score: 1, label: t("eta.confidenceHigh"), sampleCount: samples.length } };
   }
 
   const first = samples[0];
@@ -137,7 +121,7 @@ function estimateEta(statusData, progressSamples) {
 
   const effectiveRate = windowRate > 0 ? windowRate : overallRate;
   if (effectiveRate <= 0) {
-    return { text: "Calculating...", seconds: null, confidence: { score: 0.2, label: "Low", sampleCount: samples.length } };
+    return { text: t("eta.calculating"), seconds: null, confidence: { score: 0.2, label: t("eta.confidenceLow"), sampleCount: samples.length } };
   }
 
   const remainingSeconds = (100 - progress) / effectiveRate;
@@ -150,10 +134,10 @@ function estimateEta(statusData, progressSamples) {
   else if (samples.length >= 3) confidenceScore = 0.55;
   if (rateDelta > 0.6) confidenceScore = Math.max(0.3, confidenceScore - 0.2);
 
-  const confidenceLabel = confidenceScore >= 0.75 ? "High" : confidenceScore >= 0.55 ? "Medium" : "Low";
+  const confidenceLabel = confidenceScore >= 0.75 ? t("eta.confidenceHigh") : confidenceScore >= 0.55 ? t("eta.confidenceMedium") : t("eta.confidenceLow");
 
   return {
-    text: `${formatEtaDuration(remainingSeconds)} (ETA ${etaClock})`,
+    text: `${formatEtaDuration(lang, remainingSeconds)} ${t("eta.etaSuffix", { clock: etaClock })}`,
     seconds: remainingSeconds,
     confidence: { score: confidenceScore, label: confidenceLabel, sampleCount: samples.length },
   };
@@ -174,12 +158,13 @@ function BlinkingCaret() {
 }
 
 function App() {
+  const { lang, toggleLang, t } = useLanguage();
   const [activePage, setActivePage]         = useState(PAGES.HOME);
   const [showBootLanding, setShowBootLanding] = useState(true);
   const [docsTab, setDocsTab]               = useState("scans");
   const [selectedScanId, setSelectedScanId] = useState(null);
   const [theme, setTheme]                   = useState("dark");
-  const [welcomeText, setWelcomeText]       = useState(`${GREETINGS[0]} User`);
+  const [welcomeText, setWelcomeText]       = useState(`${GREETINGS[0]} ${t("common.user")}`);
   const [selectedFile, setSelectedFile]     = useState(null);
   const [jobId, setJobId]                   = useState("");
   const [statusData, setStatusData]         = useState({ status: "idle", progress: 0, stage: "Uploading", errors: [] });
@@ -190,7 +175,7 @@ function App() {
   const [emailOnComplete, setEmailOnComplete] = useState(false);
   const [autoOpenEmailModal, setAutoOpenEmailModal] = useState(false);
   const [session, setSession]               = useState(null);
-  const firstName                           = deriveFirstNameFromSession(session);
+  const firstName                           = deriveFirstNameFromSession(session, t("common.user"));
   const [isRecovery, setIsRecovery]         = useState(false);
   const [authLoading, setAuthLoading]       = useState(true);
   const [authIntent, setAuthIntent]         = useState(false);
@@ -309,12 +294,13 @@ function App() {
   }, [theme]);
 
   useEffect(() => {
+    const genericUser = t("common.user");
     let phraseIndex = 0, charIndex = 0, deleting = false, pauseTicks = 0;
-    let currentPhrase = `${GREETINGS[phraseIndex]} ${(firstName || "User").trim() || "User"}`;
+    let currentPhrase = `${GREETINGS[phraseIndex]} ${(firstName || genericUser).trim() || genericUser}`;
     setWelcomeText("");
 
     const tick = window.setInterval(() => {
-      const name = (firstName || "User").trim() || "User";
+      const name = (firstName || genericUser).trim() || genericUser;
       const phrase = `${GREETINGS[phraseIndex]} ${name}`;
       if (phrase !== currentPhrase) currentPhrase = phrase;
 
@@ -337,7 +323,7 @@ function App() {
     }, 115);
 
     return () => window.clearInterval(tick);
-  }, [firstName]);
+  }, [firstName, t]);
 
   async function uploadFile(file, title) {
     const form = new FormData();
@@ -389,7 +375,7 @@ function App() {
       await startProcessing(uploaded.job_id);
       setStatusData({ status: "processing", progress: 10, stage: "Uploading", errors: [] });
       progressSamplesRef.current.push({ t: Date.now(), p: 10 });
-      setMessage("Pipeline started.");
+      setMessage(t("messages.pipelineStarted"));
 
       pollRef.current = setInterval(async () => {
         if (pollInFlightRef.current) return;
@@ -428,26 +414,26 @@ function App() {
             const finalEvents = await fetchEvents(uploaded.job_id, 0);
             setEvents(finalEvents?.events || []);
             lastEventSeqRef.current = finalEvents?.events?.length ? finalEvents.events[finalEvents.events.length - 1].seq || 0 : 0;
-            setBusy(false); setMessage("Processing complete."); pollInFlightRef.current = false; return;
+            setBusy(false); setMessage(t("messages.processingComplete")); pollInFlightRef.current = false; return;
           }
           if (status.status === "failed") {
             clearInterval(pollRef.current); pollRef.current = null;
             const finalEvents = await fetchEvents(uploaded.job_id, 0);
             setEvents(finalEvents?.events || []);
             lastEventSeqRef.current = finalEvents?.events?.length ? finalEvents.events[finalEvents.events.length - 1].seq || 0 : 0;
-            setBusy(false); setMessage("Processing failed. Check errors."); pollInFlightRef.current = false; return;
+            setBusy(false); setMessage(t("messages.processingFailed")); pollInFlightRef.current = false; return;
           }
         } catch (error) {
           clearInterval(pollRef.current); pollRef.current = null;
-          setBusy(false); setMessage(error?.response?.data?.detail || "Status polling failed.");
+          setBusy(false); setMessage(error?.response?.data?.detail || t("messages.statusPollingFailed"));
         } finally { pollInFlightRef.current = false; }
       }, 1500);
     } catch (error) {
-      setBusy(false); setMessage(error?.response?.data?.detail || "Upload failed.");
+      setBusy(false); setMessage(error?.response?.data?.detail || t("messages.uploadFailed"));
     }
   };
 
-  const eta = estimateEta(statusData, progressSamplesRef.current);
+  const eta = estimateEta(statusData, progressSamplesRef.current, lang, t);
 
   // Switching which run's conversation is open in Chat - reset the in-memory
   // state so the previous job's messages don't flash before the history/RAG
@@ -467,16 +453,16 @@ function App() {
       <div className="layout layout-home">
         <header className="title-block">
           <div className="title-block-main">
-            <span className="title-block-eyebrow">Sheet A-101 · Dashboard</span>
-            <h1 className="title-block-title">Run a compliance scan</h1>
-            <p className="title-block-desc">Upload a DWG, extract its CAD entities, and build the compliance model.</p>
+            <span className="title-block-eyebrow">{t("home.eyebrow")}</span>
+            <h1 className="title-block-title">{t("home.title")}</h1>
+            <p className="title-block-desc">{t("home.desc")}</p>
           </div>
           <div className="title-block-meta">
-            <div className="title-block-field"><span>Scale</span><strong>NTS</strong></div>
-            <div className="title-block-field"><span>Job</span><strong>{jobId ? jobId.slice(0, 8) : "—"}</strong></div>
+            <div className="title-block-field"><span>{t("home.scale")}</span><strong>NTS</strong></div>
+            <div className="title-block-field"><span>{t("home.job")}</span><strong>{jobId ? jobId.slice(0, 8) : "—"}</strong></div>
             <div className="title-block-field">
-              <span>Status</span>
-              <strong className={titleBlockStatusClass(statusData?.status)}>{statusData?.status || "idle"}</strong>
+              <span>{t("home.status")}</span>
+              <strong className={titleBlockStatusClass(statusData?.status)}>{statusLabel(lang, statusData?.status || "idle")}</strong>
             </div>
           </div>
         </header>
@@ -514,13 +500,13 @@ function App() {
       <div className="layout layout-single">
         <header className="title-block">
           <div className="title-block-main">
-            <span className="title-block-eyebrow">Sheet A-201 · Documents</span>
-            <h1 className="title-block-title">Scan index &amp; references</h1>
-            <p className="title-block-desc">Every previous run, its compliance report, and the FAQ reference library.</p>
+            <span className="title-block-eyebrow">{t("docs.eyebrow")}</span>
+            <h1 className="title-block-title">{t("docs.title")}</h1>
+            <p className="title-block-desc">{t("docs.desc")}</p>
           </div>
           <div className="title-block-meta">
-            <div className="title-block-field"><span>View</span><strong>{docsTab === "scans" ? "Scans" : "FAQ"}</strong></div>
-            <div className="title-block-field"><span>Date</span><strong>{new Date().toLocaleDateString([], { month: "short", day: "2-digit" })}</strong></div>
+            <div className="title-block-field"><span>{t("docs.view")}</span><strong>{docsTab === "scans" ? t("docs.scansTab") : t("docs.faqTab")}</strong></div>
+            <div className="title-block-field"><span>{t("docs.date")}</span><strong>{new Date().toLocaleDateString([], { month: "short", day: "2-digit" })}</strong></div>
           </div>
         </header>
         <section className="card reveal-card" style={{ "--delay": "0ms" }}>
@@ -530,9 +516,9 @@ function App() {
               className={`doc-tab${docsTab === "scans" ? " doc-tab-active" : ""}`}
               onClick={() => { setDocsTab("scans"); setSelectedScanId(null); }}
             >
-              Previous Scans
+              {t("docs.previousScansTab")}
             </button>
-            <button type="button" className={`doc-tab${docsTab === "faq" ? " doc-tab-active" : ""}`} onClick={() => setDocsTab("faq")}>FAQ Documents</button>
+            <button type="button" className={`doc-tab${docsTab === "faq" ? " doc-tab-active" : ""}`} onClick={() => setDocsTab("faq")}>{t("docs.faqDocumentsTab")}</button>
           </div>
           {docsTab === "scans" ? (
             selectedScanId ? (
@@ -542,8 +528,8 @@ function App() {
             )
           ) : (
             <div className="faq-docs-panel">
-              <p className="faq-note">FAQ service: <a href={FAQ_DOCS_URL} target="_blank" rel="noreferrer">{FAQ_DOCS_URL}</a></p>
-              <iframe title="FAQ Documents" src={FAQ_DOCS_URL} className="faq-frame" />
+              <p className="faq-note">{t("docs.faqNote")} <a href={FAQ_DOCS_URL} target="_blank" rel="noreferrer">{FAQ_DOCS_URL}</a></p>
+              <iframe title={t("docs.faqDocumentsTab")} src={FAQ_DOCS_URL} className="faq-frame" />
             </div>
           )}
         </section>
@@ -555,21 +541,23 @@ function App() {
     return (
       <div className="layout layout-single">
         <section className="card reveal-card" style={{ "--delay": "0ms" }}>
-          <h2>Profile / Account</h2>
-          <p className="muted" style={{ fontSize: "0.82rem" }}>Manage your account and authentication settings.</p>
+          <h2>{t("profile.title")}</h2>
+          <p className="muted" style={{ fontSize: "0.82rem" }}>{t("profile.subtitle")}</p>
           <div className="profile-placeholder">
-            <div className="profile-avatar" aria-hidden="true">{(firstName || "User").slice(0, 1).toUpperCase()}</div>
+            <div className="profile-avatar" aria-hidden="true">{(firstName || t("common.user")).slice(0, 1).toUpperCase()}</div>
             <div>
-              <strong style={{ fontSize: "0.88rem" }}>Authentication Module</strong>
-              <p className="muted" style={{ margin: "2px 0 0", fontSize: "0.79rem" }}>Signed in as {session?.user?.email}</p>
+              <strong style={{ fontSize: "0.88rem" }}>{t("profile.authModule")}</strong>
+              <p className="muted" style={{ margin: "2px 0 0", fontSize: "0.79rem" }}>{t("profile.signedInAs", { email: session?.user?.email })}</p>
               <button type="button" className="button" onClick={() => supabase.auth.signOut()} style={{ marginTop: "8px" }}>
-                Sign Out
+                {t("profile.signOut")}
               </button>
             </div>
           </div>
           <p className="muted" style={{ margin: "10px 0 0", fontSize: "0.77rem" }}>
-            The landing page's welcome text greets you as "{firstName}", taken from your account
-            {session?.user?.user_metadata?.full_name ? "" : "'s email"}.
+            {t("profile.welcomeNote", {
+              firstName,
+              suffix: session?.user?.user_metadata?.full_name ? "" : t("profile.welcomeNoteEmailSuffix"),
+            })}
           </p>
         </section>
       </div>
@@ -584,17 +572,17 @@ function App() {
     const titleBlock = (
       <header className="title-block">
         <div className="title-block-main">
-          <span className="title-block-eyebrow">Sheet A-301 · Design Chat</span>
-          <h1 className="title-block-title">Ask the design</h1>
-          <p className="title-block-desc">Query rooms, dimensions, materials, and compliance findings from the indexed run.</p>
+          <span className="title-block-eyebrow">{t("chat.eyebrow")}</span>
+          <h1 className="title-block-title">{t("chat.askTitle")}</h1>
+          <p className="title-block-desc">{t("chat.askDesc")}</p>
         </div>
         <div className="title-block-meta">
-          <div className="title-block-field"><span>Job</span><strong>{jobId ? jobId.slice(0, 8) : "—"}</strong></div>
+          <div className="title-block-field"><span>{t("chat.job")}</span><strong>{jobId ? jobId.slice(0, 8) : "—"}</strong></div>
           <div className="title-block-field">
-            <span>Index</span>
-            <strong className={titleBlockStatusClass(ragStatus.status)}>{ragStatus.status.replace("_", " ")}</strong>
+            <span>{t("chat.index")}</span>
+            <strong className={titleBlockStatusClass(ragStatus.status)}>{statusLabel(lang, ragStatus.status)}</strong>
           </div>
-          <div className="title-block-field"><span>Chunks</span><strong>{ragStatus.chunk_count ?? 0}</strong></div>
+          <div className="title-block-field"><span>{t("chat.chunks")}</span><strong>{ragStatus.chunk_count ?? 0}</strong></div>
         </div>
       </header>
     );
@@ -605,9 +593,9 @@ function App() {
           {titleBlock}
           {sidebar}
           <section className="card reveal-card chat-main" style={{ "--delay": "0ms" }}>
-            <h2>Design Chat</h2>
+            <h2>{t("chat.title")}</h2>
             <p className="muted" style={{ fontSize: "0.82rem" }}>
-              Select a previous run on the left, or upload and process a new DWG file from Dashboard first.
+              {t("chat.selectPrompt")}
             </p>
           </section>
         </div>
@@ -624,8 +612,8 @@ function App() {
               <span className={`chat-status-dot ${ragStatus.status === "ingesting" ? "chat-status-ingesting" : "chat-status-pending"}`} />
               <p className="muted" style={{ margin: 0, fontSize: "0.83rem" }}>
                 {ragStatus.status === "ingesting"
-                  ? "Indexing design data — this takes a moment..."
-                  : "Waiting for pipeline to complete before indexing."}
+                  ? t("chat.indexing")
+                  : t("chat.waitingPipeline")}
               </p>
             </div>
           </section>
@@ -639,8 +627,8 @@ function App() {
           {titleBlock}
           {sidebar}
           <section className="card reveal-card chat-main" style={{ "--delay": "0ms" }}>
-            <h2>Design Chat</h2>
-            <p className="muted" style={{ fontSize: "0.82rem" }}>RAG indexing failed. The pipeline completed successfully but the index could not be built. Check server logs.</p>
+            <h2>{t("chat.title")}</h2>
+            <p className="muted" style={{ fontSize: "0.82rem" }}>{t("chat.failed")}</p>
           </section>
         </div>
       );
@@ -659,7 +647,7 @@ function App() {
         });
         setChatHistory([...newHistory, { role: "assistant", content: data.answer, sources: data.sources || [] }]);
       } catch (e) {
-        setChatHistory([...newHistory, { role: "assistant", content: `Error: ${e?.response?.data?.detail || "Could not get a response."}`, sources: [] }]);
+        setChatHistory([...newHistory, { role: "assistant", content: t("chat.errorPrefix", { detail: e?.response?.data?.detail || t("chat.noResponse") }), sources: [] }]);
       } finally { setChatLoading(false); }
     }
 
@@ -669,13 +657,13 @@ function App() {
         {sidebar}
         <section className="card reveal-card chat-card chat-main" style={{ "--delay": "0ms" }}>
           <div className="chat-header">
-            <h2>Conversation</h2>
-            <span className="chat-badge">{ragStatus.chunk_count} chunks indexed</span>
+            <h2>{t("chat.conversation")}</h2>
+            <span className="chat-badge">{t("chat.chunksIndexed", { count: ragStatus.chunk_count })}</span>
           </div>
 
           <div className="chat-messages">
             {chatHistory.length === 0 && (
-              <p className="chat-empty">Ask anything about the design — rooms, compliance, dimensions, layers, materials...</p>
+              <p className="chat-empty">{t("chat.emptyPrompt")}</p>
             )}
             {chatHistory.map((msg, i) => (
               <div key={i} className={`chat-bubble chat-bubble-${msg.role}`}>
@@ -691,7 +679,9 @@ function App() {
                         return next;
                       })}
                     >
-                      {expandedSources.has(i) ? "Hide" : "Show"} {msg.sources.length} source{msg.sources.length !== 1 ? "s" : ""}
+                      {expandedSources.has(i)
+                        ? t("chat.hideSources", { sources: formatSourcesCount(lang, msg.sources.length) })
+                        : t("chat.showSources", { sources: formatSourcesCount(lang, msg.sources.length) })}
                     </button>
                     {expandedSources.has(i) && (
                       <div className="chat-sources-list">
@@ -728,11 +718,11 @@ function App() {
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
-              placeholder="Ask about the design..."
+              placeholder={t("chat.inputPlaceholder")}
               disabled={chatLoading}
             />
             <button type="button" className="button" onClick={handleSend} disabled={chatLoading || !chatInput.trim()}>
-              Send
+              {t("common.send")}
             </button>
           </div>
         </section>
@@ -743,27 +733,37 @@ function App() {
   function renderLandingPage() {
     return (
       <main className="landing-screen reveal-card" style={{ "--delay": "0ms" }}>
-        <button
-          type="button"
-          className="topnav-action-btn landing-theme-toggle"
-          onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
-          aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-        >
-          {theme === "dark" ? <IconMoon /> : <IconSun />}
-        </button>
+        <div className="landing-toggle-group">
+          <button
+            type="button"
+            className="topnav-action-btn landing-theme-toggle"
+            onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
+            aria-label={theme === "dark" ? t("nav.switchToLight") : t("nav.switchToDark")}
+          >
+            {theme === "dark" ? <IconMoon /> : <IconSun />}
+          </button>
+          <button
+            type="button"
+            className="topnav-action-btn landing-lang-toggle"
+            onClick={toggleLang}
+            aria-label={lang === "ar" ? t("nav.switchToEnglish") : t("nav.switchToArabic")}
+          >
+            {t("nav.langToggleLabel")}
+          </button>
+        </div>
         <section className="landing-full">
           <h2 className="welcome-dynamic" aria-live="polite">
             {welcomeText}
             <BlinkingCaret />
           </h2>
-          <p className="landing-subtitle">Automated CAD compliance at your fingertips. Upload a DWG, extract entities, query your design.</p>
+          <p className="landing-subtitle">{t("landing.subtitle")}</p>
           <div className="landing-actions">
             <button
               type="button"
               className="btn btn-primary btn-lg"
               onClick={handleStartScanClick}
             >
-              Start a Scan
+              {t("landing.startScan")}
             </button>
           </div>
         </section>
@@ -798,7 +798,7 @@ function App() {
 
   function renderShell() {
     if (authLoading) {
-      return <div className="app-shell">Loading...</div>;
+      return <div className="app-shell">{t("common.loading")}</div>;
     }
 
     // The welcome page is public and always shown first, regardless of auth
@@ -849,10 +849,10 @@ function App() {
                 </svg>
               </div>
               <div className="topnav-logo-text">
-                Axiom
-                <span className="topnav-logo-sub">CAD Compliance</span>
+                {t("brand.name")}
+                <span className="topnav-logo-sub">{t("brand.tagline")}</span>
               </div>
-              <button className="mobile-drawer-close" onClick={() => setMenuOpen(false)} aria-label="Close menu">
+              <button className="mobile-drawer-close" onClick={() => setMenuOpen(false)} aria-label={t("nav.closeMenu")}>
                 <IconX />
               </button>
             </div>
@@ -866,9 +866,9 @@ function App() {
                   onClick={() => setActivePage(item.key)}
                 >
                   <span className="mobile-drawer-icon">{NAV_ICONS[item.key]}</span>
-                  {item.label}
+                  {t(item.labelKey)}
                   {item.key === PAGES.CHAT && ragStatus.status === "ready" && activePage !== PAGES.CHAT ? (
-                    <span className="chat-ready-badge" aria-label="Chat assistant ready">Ready</span>
+                    <span className="chat-ready-badge" aria-label={t("nav.chatAssistantReady")}>{t("nav.chatReady")}</span>
                   ) : null}
                 </button>
               ))}
@@ -881,7 +881,15 @@ function App() {
                 onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
               >
                 <span className="mobile-drawer-icon">{theme === "dark" ? <IconMoon /> : <IconSun />}</span>
-                {theme === "dark" ? "Light Mode" : "Dark Mode"}
+                {theme === "dark" ? t("nav.lightMode") : t("nav.darkMode")}
+              </button>
+              <button
+                type="button"
+                className="mobile-drawer-item"
+                onClick={toggleLang}
+              >
+                <span className="mobile-drawer-icon" aria-hidden="true" style={{ fontSize: "0.7rem", fontWeight: 700 }}>{t("nav.langToggleLabel")}</span>
+                {lang === "ar" ? t("nav.switchToEnglish") : t("nav.switchToArabic")}
               </button>
               <button
                 type="button"
@@ -889,7 +897,7 @@ function App() {
                 onClick={() => setActivePage(PAGES.PROFILE)}
               >
                 <span className="mobile-drawer-icon"><IconUser /></span>
-                {firstName || "User"}
+                {firstName || t("common.user")}
               </button>
             </div>
           </div>
@@ -897,7 +905,7 @@ function App() {
       )}
 
       {/* ── Floating top nav ── */}
-      <nav className="topnav" aria-label="Main navigation">
+      <nav className="topnav" aria-label={t("nav.mainNavigation")}>
         <div className="topnav-logo">
           <div className="topnav-logo-mark" aria-hidden="true">
             <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="white" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
@@ -908,8 +916,8 @@ function App() {
             </svg>
           </div>
           <div className="topnav-logo-text">
-            Axiom
-            <span className="topnav-logo-sub">CAD Compliance</span>
+            {t("brand.name")}
+            <span className="topnav-logo-sub">{t("brand.tagline")}</span>
           </div>
         </div>
 
@@ -922,9 +930,9 @@ function App() {
               onClick={() => setActivePage(item.key)}
             >
               <span className="topnav-item-icon">{NAV_ICONS[item.key]}</span>
-              {item.label}
+              {t(item.labelKey)}
               {item.key === PAGES.CHAT && ragStatus.status === "ready" && activePage !== PAGES.CHAT ? (
-                <span className="chat-ready-badge" aria-label="Chat assistant ready">Ready</span>
+                <span className="chat-ready-badge" aria-label={t("nav.chatAssistantReady")}>{t("nav.chatReady")}</span>
               ) : null}
             </button>
           ))}
@@ -933,7 +941,7 @@ function App() {
         {statusData?.status && statusData.status !== "idle" && (
           <div className={`topnav-status chip-${statusData.status}`}>
             <span className="status-dot" />
-            {statusData.status}
+            {statusLabel(lang, statusData.status)}
             {statusData.status === "processing" && ` · ${statusData.progress}%`}
           </div>
         )}
@@ -943,24 +951,32 @@ function App() {
             type="button"
             className="topnav-action-btn"
             onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
-            aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+            aria-label={theme === "dark" ? t("nav.switchToLight") : t("nav.switchToDark")}
           >
             {theme === "dark" ? <IconMoon /> : <IconSun />}
           </button>
           <button
             type="button"
+            className="topnav-action-btn lang-toggle-btn"
+            onClick={toggleLang}
+            aria-label={lang === "ar" ? t("nav.switchToEnglish") : t("nav.switchToArabic")}
+          >
+            {t("nav.langToggleLabel")}
+          </button>
+          <button
+            type="button"
             className={`topnav-profile-btn${activePage === PAGES.PROFILE ? " topnav-item-active" : ""}`}
             onClick={() => setActivePage(PAGES.PROFILE)}
-            aria-label="Profile"
+            aria-label={t("nav.profileAria")}
           >
-            <span className="topnav-avatar" aria-hidden="true">{(firstName || "User").slice(0, 1).toUpperCase()}</span>
-            <span className="topnav-profile-name">{firstName || "User"}</span>
+            <span className="topnav-avatar" aria-hidden="true">{(firstName || t("common.user")).slice(0, 1).toUpperCase()}</span>
+            <span className="topnav-profile-name">{firstName || t("common.user")}</span>
           </button>
           <button
             type="button"
             className="topnav-hamburger"
             onClick={() => setMenuOpen(true)}
-            aria-label="Open menu"
+            aria-label={t("nav.openMenu")}
           >
             <IconMenu />
           </button>
@@ -975,7 +991,7 @@ function App() {
       </main>
 
       <footer className="footer">
-        <span>{jobId ? `job: ${jobId}` : "no active job"}</span>
+        <span>{jobId ? t("footer.job", { id: jobId }) : t("footer.noActiveJob")}</span>
         <span>{message}</span>
       </footer>
     </div>
