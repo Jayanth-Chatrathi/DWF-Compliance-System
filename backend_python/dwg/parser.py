@@ -140,6 +140,17 @@ def _scale_geometry(geometry: Dict[str, Any], scale: float) -> Dict[str, Any]:
     return out
 
 
+def parse_dwg_isolated(dwg_path: Path, write_semantic_output: bool = True, output_filename: str = "dwg_semantic.json") -> DXFParseResult:
+    """Module-level entry point for running AsposeDwgParser.parse() in an isolated child process.
+
+    Isolation (dwg.isolation.run_isolated) pickles this function and its arguments across a
+    process boundary, so it can't take a progress_callback closure the way AsposeDwgParser
+    normally can -- progress during the isolated parse is reported coarsely by the caller
+    (before/after this call) instead of per-entity.
+    """
+    return AsposeDwgParser(write_semantic_output=write_semantic_output, output_filename=output_filename).parse(dwg_path)
+
+
 class AsposeDwgParser:
     """Aspose.CAD-backed parser matching the dxf.parser.DXFParser protocol."""
 

@@ -10,6 +10,7 @@ from typing import Any, Dict
 
 from compliance.plot_engine import evaluate_plot_compliance
 from design import read_design, read_site_geometry
+from dwg.isolation import run_isolated
 from dwg.ole_rasters import extract_dwg_rasters
 from guidelines import extract_planning_rules
 from report import render_report
@@ -32,7 +33,9 @@ def read_drawing_node(state: FlowState) -> Dict[str, Any]:
     of the vector drawing. See dwg/ole_rasters.py for where they live and why.
     """
     job = Path(state["job_dir"])
-    rasters = extract_dwg_rasters(state["input_path"], Path(state["cache_dir"]) / "rasters")
+    # extract_dwg_rasters loads the DWG via Aspose.CAD's native parser, which can crash the
+    # whole process on a corrupt/malicious file (see dwg/isolation.py) - isolate it.
+    rasters = run_isolated(extract_dwg_rasters, state["input_path"], Path(state["cache_dir"]) / "rasters")
     payload = {
         "input": Path(state["input_path"]).name,
         "source": "dwg-embedded-ole",
@@ -46,7 +49,9 @@ def read_drawing_node(state: FlowState) -> Dict[str, Any]:
 
 def parse_design_node(state: FlowState) -> Dict[str, Any]:
     """Read the DWG into a DesignModel (floors, units, setbacks, uses) via Aspose.CAD."""
-    design = read_design(state["input_path"])
+    # Also isolated (see read_drawing_node above / dwg/isolation.py): read_design loads the
+    # same DWG through the same native Aspose.CAD parser.
+    design = run_isolated(read_design, state["input_path"])
     _write_json(Path(state["job_dir"]) / "design.json", design.to_dict())
     LOGGER.info("parse_design: plot=%s floors=%s uses=%s", design.plot_no, design.floors_present, design.uses_present)
     return {"design": design, "warnings": list(design.warnings)}

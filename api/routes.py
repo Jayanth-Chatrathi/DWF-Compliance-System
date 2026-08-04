@@ -52,6 +52,39 @@ from .models import (
 JOBS_DIR = ROOT_DIR / "data" / "jobs"
 DEFAULT_DOMAIN_PROFILE = getenv("DWG_DOMAIN_PROFILE", "building")
 
+# Aspose.CAD's DWG parser is native (non-Python) code: feeding it a file that
+# isn't structurally a DWG (garbage bytes, a truncated/corrupt file, a
+# renamed non-DWG file) has been observed to crash with a Windows access
+# violation deep inside the native library rather than raising a catchable
+# Python exception - that crash can take down the whole backend process,
+# not just the one job. This header check runs before anything is handed to
+# Aspose, so a malformed upload is rejected here with a normal 400 instead
+# of ever reaching the parser. It is deliberately cheap (a handful of bytes,
+# no real parsing) - it's a first line of defense against garbage input, not
+# a guarantee that every byte after the header is well-formed.
+_DWG_SENTINEL_SIZE = 6
+_DWG_MIN_FILE_SIZE = 256
+# One sentinel per DWG release from AutoCAD R10 (1988) onward, per the
+# published DWG format spec. Older pre-R10 sentinels (MC0.0, AC1.xx,
+# AC1001-AC1004) are omitted: they're of variable length and vanishingly
+# unlikely to show up as a real upload here.
+_DWG_SENTINELS = {
+    b"AC1006",  # R10
+    b"AC1009",  # R11/R12
+    b"AC1012",  # R13
+    b"AC1014",  # R14
+    b"AC1015",  # 2000
+    b"AC1018",  # 2004
+    b"AC1021",  # 2007
+    b"AC1024",  # 2010
+    b"AC1027",  # 2013
+    b"AC1032",  # 2018
+}
+
+
+def _looks_like_dwg(header: bytes) -> bool:
+    return len(header) >= _DWG_SENTINEL_SIZE and header[:_DWG_SENTINEL_SIZE] in _DWG_SENTINELS
+
 # data/jobs/{job_id}/ is temporary scratch space: raw pipeline artifacts (can
 # reach multiple GB) are downloaded by the user, then swept once durable data
 # (compliance_report -> Postgres, chunks -> Weaviate) has been captured
@@ -832,6 +865,10 @@ async def upload(
     if not filename.lower().endswith(".dwg"):
         raise HTTPException(status_code=400, detail="Only .dwg files are supported")
 
+    header = await file.read(_DWG_SENTINEL_SIZE)
+    if not _looks_like_dwg(header):
+        raise HTTPException(status_code=400, detail="File does not look like a valid DWG file")
+
     resolved_title = (title or "").strip() or _default_title(filename)
 
     job_id = uuid.uuid4().hex[:8]
@@ -858,12 +895,19 @@ async def upload(
         },
     )
 
+    total_size = len(header)
     with input_path.open("wb") as out:
+        out.write(header)
         while True:
             chunk = await file.read(1024 * 1024)
             if not chunk:
                 break
+            total_size += len(chunk)
             out.write(chunk)
+
+    if total_size < _DWG_MIN_FILE_SIZE:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail="File does not look like a valid DWG file")
 
     _set_status(job_id, "uploaded", 0, "Uploading")
     _append_event(job_id, level="info", message=f"Uploaded file: {filename}", stage="Upload", details={"filename": filename})

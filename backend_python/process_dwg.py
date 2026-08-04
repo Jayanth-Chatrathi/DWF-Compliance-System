@@ -27,8 +27,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cad.knowledge import KnowledgeBuilder
 from compliance.engine import evaluate_knowledge_model_file, evaluate_knowledge_model_file_with_rules
 from compliance.report import write_report
+from dwg.isolation import run_isolated
 from dwg.pages import segment_dwg_pages
-from dwg.parser import AsposeDwgParser
+from dwg.parser import AsposeDwgParser, parse_dwg_isolated
 from dxf.parser import DXFParser, DXFParseResult
 from entity_store.registry import EntityRegistry
 from envvars import getenv
@@ -341,7 +342,15 @@ def process_dwg(
 
         _emit_progress(progress_callback, "Extracting CAD entities", "Parsing DWG", 35, {"dwg": str(dwg_path)})
 
-        parsed = parser.parse(dwg_path)
+        # The real parser's .parse() calls into Aspose.CAD's native DWG parser, which has been
+        # observed to crash the whole process (Windows access violation) on a corrupt/malicious
+        # DWG rather than raising a catchable exception. Run it in an isolated child process so
+        # that crash only kills the child - dwg_parser is only ever a test double here (never the
+        # real AsposeDwgParser), so isolating it would just break test injection for no benefit.
+        if dwg_parser is None:
+            parsed = run_isolated(parse_dwg_isolated, dwg_path, write_semantic_output=False)
+        else:
+            parsed = parser.parse(dwg_path)
         report["warnings"].extend(parsed.warnings)
         if parsed.errors:
             report["conversion_status"] = "failed"
