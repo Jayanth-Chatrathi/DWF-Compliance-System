@@ -66,9 +66,11 @@ def evaluate_plot_compliance(
     extraction artifacts were unavailable or could not be reconciled against the certificate.
     """
     # The plot certificate is authoritative for the plot number; adopt it when the design's own
-    # candidates corroborate it (the frequency heuristic can pick a neighbour plot on busy sheets).
+    # candidates corroborate it (the drawing cannot elect its own subject plot -- its title block
+    # and the survey's parcel labels routinely disagree; see design/annotations.build_design_model).
     if rules.plot.plot_no and rules.plot.plot_no in (design.plot_no_candidates or [design.plot_no]):
         design.plot_no = rules.plot.plot_no
+        design.plot_no_source = "certificate"
 
     evaluations: List[RuleEvaluation] = [
         _height(design, rules),
@@ -238,19 +240,34 @@ def _setback_measured(
     The clearances come from the view that constrains the building most, not from the one coverage
     was measured on - a setback binds on the tightest storey (see SiteGeometry.binding_clearances_m).
 
-    Breaches are *described* in two groups, because they are not the same finding. An edge at
-    (effectively) zero clearance is built hard against the boundary, which the certificate may
-    expressly permit - the sample's conditions say "Adjacent to the neighboring plot as shown in
-    the statement". An edge that merely falls short of the requirement has no such reading. Both
-    still count toward the verdict: the exemption is a human's call, not this engine's, so nothing
-    is auto-applied. Only the wording distinguishes them, so a reviewer is not told that a
-    deliberately attached party wall and a 1.1 m shortfall are the same defect.
+    Breaches are *described* in three groups, because they are not the same finding.
+
+    An edge the building outline **crosses** is an encroachment: the design occupies land outside
+    the plot. A clearance alone cannot express this -- it is a distance, so it bottoms out at 0.0
+    and reads identically to a building placed neatly against the line (see
+    design/site_geometry.PlotEdge.encroachment_m). Conflating them told a reviewer the sample's
+    submission was "built hard against the boundary", and offered the certificate's party-wall
+    condition as the possible explanation, for an outline that in fact oversails the boundary by
+    2.075 m across 18.5 m -- 38.39 m² outside the plot.
+
+    An edge at (effectively) zero clearance but *not* crossed is built hard against the boundary,
+    which the certificate may expressly permit - the sample's conditions say "Adjacent to the
+    neighboring plot as shown in the statement". An edge that merely falls short of the
+    requirement has no such reading. All three count toward the verdict: the exemption is a
+    human's call, not this engine's, so nothing is auto-applied. Only the wording distinguishes
+    them, so a reviewer is not told that a deliberately attached party wall, a 1.1 m shortfall and
+    an encroachment onto the neighbour's land are the same defect.
     """
     clearances = site.binding_clearances_m(exempt_edges=1)
     # The best case for the design: treat the tightest edge as the exempt frontage.
     regulated = clearances[1:] if len(clearances) > 1 else clearances
     breaches = [c for c in regulated if c + 1e-6 < required]
-    status = "PASSED" if not breaches else "FAILED"
+    # Measured on the greatest-extent outline, which is the storey that would cross first.
+    encroaching = site.encroaching_edges()
+    # A frontage exemption permits a projection over the *street*, not occupation of a
+    # neighbouring plot, so an encroachment can never be excused into a PASS by setting the
+    # tightest edge aside.
+    status = "PASSED" if not breaches and not encroaching else "FAILED"
 
     # "Built to the boundary" rather than "short of the requirement": below one drawing unit
     # (1 mm at the pipeline's canonical scale) is a deliberate coincident line, not a gap.
@@ -262,17 +279,27 @@ def _setback_measured(
         recommendation = ""
     else:
         parts: List[str] = []
+        if encroaching:
+            worst = encroaching[0]
+            area = site.encroachment_area_sqm
+            parts.append(
+                f"the building outline crosses {len(encroaching)} plot edge(s), extending up to "
+                f"{worst.encroachment_m:g} m beyond the boundary over {worst.encroachment_width_m:g} m "
+                f"of its length" + (f" ({area:g} m² outside the plot)" if area else "")
+            )
         if short:
             parts.append(
                 f"{len(short)} plot edge(s) fall short of the required {required:g} m "
                 f"({', '.join(f'{c:g} m' for c in short)})"
             )
         if on_boundary:
+            # An encroaching edge also measures 0 m clear; say which zero this is.
+            qualifier = " without crossing it" if encroaching else ""
             parts.append(
-                f"{len(on_boundary)} edge(s) are built hard against the boundary (0 m)"
+                f"{len(on_boundary)} edge(s) are built hard against the boundary (0 m){qualifier}"
             )
         recommendation = (
-            "; ".join(parts)
+            "; ".join(parts).capitalize()
             + f". Measured clear distances to the four plot edges: "
             + f"{', '.join(f'{c:g} m' for c in clearances)}. This holds whichever edge is the "
             "road frontage, since only one edge can be exempt. "
@@ -283,9 +310,27 @@ def _setback_measured(
                 f"permitting construction adjacent to the neighbouring plot (\"{adjacency[0]}\") - "
                 "confirm that before treating them as breaches. "
             )
+        if encroaching:
+            recommendation += (
+                "The encroachment is a separate and more serious finding, and is NOT explained by "
+                "a party-wall/adjacency condition: permission to build up to a boundary is not "
+                "permission to build across it. "
+            )
+            front_note = (rules.setback_front_note or "").strip()
+            if front_note:
+                recommendation += (
+                    f"If the crossed edge is the road frontage, the clause governing a projection "
+                    f"beyond the plot line is the certificate's front-setback note (\"{front_note}\"), "
+                    f"which covers decorative projections and canopies rather than floor area; if it "
+                    f"is a side or rear boundary, no condition on this certificate permits it. "
+                )
+            recommendation += (
+                "Confirm the building outline against a stamped survey before acting on this - the "
+                "outline is the drawing's own linework, not a surveyed footprint. "
+            )
         if short:
             recommendation += "The shortfall(s) above are not explained by that condition."
-        elif not adjacency:
+        elif not adjacency and not encroaching:
             recommendation += "Reduce the building outline to the required setback."
 
     # Headline "as designed" figure. A deliberately attached boundary is not the number to quote
@@ -310,9 +355,19 @@ def _setback_measured(
         evidence={
             "required_m": required,
             "observed_m": observed,
+            # Reported separately from observed_m/clearance, which are distances and so cannot
+            # go below zero: without these an encroachment is indistinguishable from a building
+            # placed exactly on the line.
+            "encroachment_area_sqm": site.encroachment_area_sqm,
+            "encroaching_edges": [
+                {"edge_index": e.index, "beyond_boundary_m": e.encroachment_m,
+                 "along_edge_m": e.encroachment_width_m}
+                for e in encroaching
+            ],
             # Per-edge figures for the view coverage was measured on, so the two rules' numbers
             # can be reconciled; `binding_clearances_m` is the set the verdict actually used.
-            "measured_clearances_m": [{"edge_length_m": e.length_m, "clearance_m": e.clearance_m}
+            "measured_clearances_m": [{"edge_length_m": e.length_m, "clearance_m": e.clearance_m,
+                                       "encroachment_m": e.encroachment_m}
                                       for e in site.edges],
             "binding_clearances_m": clearances,
             "regulated_clearances_m": regulated,

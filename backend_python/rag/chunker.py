@@ -8,11 +8,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from design.annotations import clean_text
+
 
 @dataclass
 class Chunk:
     text: str
     metadata: Dict[str, Any] = field(default_factory=dict)
+
+
+# Above this a drawing's text is prose - a copyright block, a general-notes list - not a label.
+# The three that exceed it on the sample are 75% of the inventory's characters between them, and
+# mixing them into the label list buries 218 short labels in one wall of legal boilerplate.
+_MAX_LABEL_CHARS = 120
 
 
 def _stated(value: Any) -> bool:
@@ -46,9 +54,11 @@ class JobChunker:
         adjacency = self._load_adjacency()
         chunks: List[Chunk] = []
         chunks.extend(self._chunk_knowledge_model(adjacency))
+        chunks.extend(self._chunk_rules())
         chunks.extend(self._chunk_compliance())
         chunks.extend(self._chunk_design())
         chunks.extend(self._chunk_cad_model())
+        chunks.extend(self._units_chunk())
         chunks.extend(self._chunk_spatial_model())
         return chunks
 
@@ -101,10 +111,18 @@ class JobChunker:
         pages = data.get("building", {}).get("pages", [])
         total_rooms = sum(len(p.get("rooms", [])) for p in pages)
 
+        # "Rooms" here are polygonized faces of the wall graph, with no label attached to any of
+        # them (see design/site_geometry.py: none of the sample's tenancy labels falls inside any
+        # detected face). Calling them "detected rooms" in the one chunk that is always retrieved
+        # is what let the assistant answer "the building has 102 rooms" - and then 30 - as though
+        # it were a room schedule. The count is real; what it counts is not a named room.
         chunks.append(Chunk(
             text=(
                 f"Project {self.job_id}: building plan with {len(pages)} page(s) "
-                f"and {total_rooms} detected room(s)."
+                f"and {total_rooms} candidate room polygon(s) detected geometrically. "
+                f"These are unlabelled enclosed faces of the wall network, not a schedule of "
+                f"named rooms, and they include non-room spaces; the drawing's named spaces are "
+                f"in the [design_summary] and [unit] chunks."
             ),
             metadata=self._meta("project"),
         ))
@@ -117,7 +135,8 @@ class JobChunker:
 
             chunks.append(Chunk(
                 text=(
-                    f"Page {page_id} ('{page_name}'): contains {len(rooms)} room(s) "
+                    f"Page {page_id} ('{page_name}'): contains {len(rooms)} candidate room "
+                    f"polygon(s) (unlabelled geometric faces, not named rooms) "
                     f"and approximately {entity_count} entities."
                 ),
                 metadata=self._meta("page", page_id=page_id),
@@ -152,6 +171,184 @@ class JobChunker:
         return Chunk(
             text=" ".join(parts),
             metadata=self._meta("room", page_id=page_id, entity_id=rid),
+        )
+
+    # ── rules.json (the municipal certificate: what the plot is actually permitted) ──────
+
+    def _chunk_rules(self) -> List[Chunk]:
+        """The planning certificate — until now the one authoritative source never indexed.
+
+        `guidelines/` reads the plot and conditions certificates out of the DWG's embedded OLE
+        objects and extracts them well: permitted use, permitted floors, both setbacks, the
+        parking waiver, the mezzanine restriction, the owner, and the numbered conditions
+        verbatim. All of it was written to the flow's `compliance/rules.json` and then left
+        there — never copied up beside the other artifacts, never chunked. The assistant was
+        therefore answering questions *about the permit* from compliance findings alone, which
+        carry a rule's verdict but not its text, and it invented what it could not see: a front
+        setback the certificate does not state, and a workers'-housing prohibition that appears
+        nowhere on it.
+
+        Two shapes are emitted. A `rules_summary` that repeats the conditions inline (it is in
+        the retriever's always-include set, so it must be able to answer "is X required?" on its
+        own, including when the answer is "the certificate does not say that"), and one
+        `rule_condition` per condition so a question aimed at a single clause — which floors the
+        window-matching condition binds, say — can retrieve that clause directly.
+        """
+        data = self._load("rules.json")
+        if not data:
+            return []
+
+        plot = data.get("plot") or {}
+        chunks: List[Chunk] = []
+        parts: List[str] = [
+            f"Municipal planning certificate for project {self.job_id} — the authoritative "
+            f"statement of what this plot permits, read from the certificate embedded in the "
+            f"drawing. Where it disagrees with the drawing's title block, the certificate governs "
+            f"the permission and the disagreement itself is worth reporting."
+        ]
+
+        identity = [
+            f"plot {plot['plot_no']}" if plot.get("plot_no") else "",
+            f"survey {plot['survey_no']}" if plot.get("survey_no") else "",
+            f"zone {plot['zone']}" if plot.get("zone") else "",
+            f"area {plot['area_sqm']:g} m²" if isinstance(plot.get("area_sqm"), (int, float)) else "",
+        ]
+        dims = plot.get("dimensions_m") or {}
+        if dims:
+            identity.append("dimensions " + " x ".join(f"{k} {v:g} m" for k, v in dims.items()))
+        identity = [p for p in identity if p]
+        if identity:
+            parts.append("Plot identity: " + ", ".join(identity) + ".")
+        if plot.get("owner"):
+            parts.append(
+                f"Owner named on the certificate: {plot['owner']}. (The drawing's own title block "
+                f"may name someone else; report both rather than picking one.)"
+            )
+        issued = [
+            f"reference {plot['reference']}" if plot.get("reference") else "",
+            f"issued {plot['issued_date']}" if plot.get("issued_date") else "",
+        ]
+        if any(issued):
+            # "Issued" here is the *conditions* certificate - the document that states what may be
+            # built. It is not a building permit, and this document set says nothing about whether
+            # one has been granted. Left implicit, the issue date reads as proof of a permit: the
+            # assistant went straight from "certificate issued 19/02/2026" to "yes, a building
+            # permit has been issued for plot 9903".
+            parts.append(
+                "Planning-conditions certificate " + ", ".join(p for p in issued if p)
+                + ". This is the certificate of planning conditions, NOT a building permit: it "
+                "states what may be built, not that construction has been authorised. Nothing "
+                "here records whether a building permit has been issued, so treat that as "
+                "unanswerable from this document set."
+            )
+        for label, key in (("Abutting road width", "road_width_m"),
+                           ("Commercial corridor width", "commercial_corridor_width_m")):
+            if isinstance(plot.get(key), (int, float)):
+                parts.append(f"{label}: {plot[key]:g} m.")
+
+        if data.get("permitted_use"):
+            wording = data.get("permitted_use_text") or ""
+            parts.append(
+                f"Permitted use: {_readable(data['permitted_use'])}"
+                + (f' (as printed: "{wording}")' if wording else "") + "."
+            )
+        if data.get("permitted_floors"):
+            code = data.get("height_code") or ""
+            parts.append(
+                f"Permitted floors: {_readable(data['permitted_floors'])}"
+                + (f" (height code {code})" if code else "") + "."
+            )
+        parts.append(self._setback_sentence(data))
+        parts.append(self._parking_sentence(data))
+        parts.append(self._mezzanine_sentence(data))
+
+        conditions = [str(c) for c in (data.get("conditions") or []) if str(c).strip()]
+        if conditions:
+            listed = " ".join(f"({i}) {c}." for i, c in enumerate(conditions, 1))
+            parts.append(
+                f"The certificate carries exactly {len(conditions)} condition(s), reproduced here "
+                f"in full: {listed} That is the complete set — a restriction that does not appear "
+                f"above is not imposed by this certificate, so answer 'no such condition is "
+                f"printed' rather than inferring one."
+            )
+
+        chunks.append(Chunk(text=" ".join(p for p in parts if p), metadata=self._meta("rules_summary")))
+
+        for index, condition in enumerate(conditions, 1):
+            chunks.append(Chunk(
+                text=(
+                    f"Planning certificate condition {index} of {len(conditions)} for plot "
+                    f"{plot.get('plot_no') or 'unknown'}: \"{condition}\""
+                ),
+                metadata=self._meta("rule_condition", rule_id=f"CERT-COND-{index}"),
+            ))
+
+        for index, use in enumerate(data.get("mezzanine_uses") or [], 1):
+            chunks.append(Chunk(
+                text=(
+                    f"Planning certificate, mezzanine clause {index}: \"{use}\" This binds the "
+                    f"mezzanine floor only, not the whole plot."
+                ),
+                metadata=self._meta("rule_condition", rule_id=f"CERT-MEZZ-{index}"),
+            ))
+
+        return chunks
+
+    @staticmethod
+    def _setback_sentence(data: Dict[str, Any]) -> str:
+        """Setbacks, stating the *absence* of a front figure as explicitly as the present ones.
+
+        The certificate dimensions side and rear only; for the street frontage it permits a
+        decorative projection instead of setting a distance. Listing the two it does state and
+        saying nothing about the third reads as an omission, and the assistant filled it by
+        quoting the side/rear figure as the front setback.
+        """
+        stated = [
+            f"side {data['setback_side_m']:g} m" if isinstance(data.get("setback_side_m"), (int, float)) else "",
+            f"rear {data['setback_rear_m']:g} m" if isinstance(data.get("setback_rear_m"), (int, float)) else "",
+        ]
+        stated = [s for s in stated if s]
+        if not stated:
+            return "Setbacks: the certificate states no setback distance."
+        sentence = f"Setbacks required: {', '.join(stated)}."
+        note = str(data.get("setback_front_note") or "").strip()
+        sentence += (
+            " No front (street) setback distance is stated on the certificate"
+            + (f'; for the frontage it instead notes "{note}"' if note else "")
+            + ". If asked for the front setback, say it is not stated rather than repeating the "
+            "side or rear figure."
+        )
+        return sentence
+
+    @staticmethod
+    def _parking_sentence(data: Dict[str, Any]) -> str:
+        mandatory = data.get("parking_mandatory")
+        note = str(data.get("parking_note") or "").strip()
+        if mandatory is None and not note:
+            return ""
+        head = (
+            "Parking: not mandatory per the certificate"
+            if mandatory is False else
+            "Parking: mandatory per the certificate" if mandatory else "Parking:"
+        )
+        return (
+            f"{head}" + (f' (as printed: "{note}")' if note else "")
+            + ". The waiver is conditional on the design containing no studio units — a design "
+            "with even one studio forfeits it and the full parking requirement applies."
+        )
+
+    @staticmethod
+    def _mezzanine_sentence(data: Dict[str, Any]) -> str:
+        allowed = data.get("mezzanine_residential_allowed")
+        if allowed is None:
+            return ""
+        if allowed:
+            return "Mezzanine: residential use is permitted on the mezzanine."
+        return (
+            "Mezzanine: residential use is NOT permitted on the mezzanine floor, even though "
+            "residential is permitted on the plot generally. This is a floor-scoped carve-out "
+            "from the plot-wide permission: a bare 'yes, residential is allowed' is wrong, and "
+            "residential units drawn on the mezzanine breach the permit."
         )
 
     # ── compliance_report.json ────────────────────────────────────────────────
@@ -210,6 +407,23 @@ class JobChunker:
             required, observed = evidence.get("required"), evidence.get("observed")
             if _stated(required) and _stated(observed):
                 details.append(f"Required: {_readable(required)}; observed: {_readable(observed)}.")
+
+            # An encroachment cannot be read off the measured/required pair above: a clearance
+            # is a distance, so a building crossing the boundary reports the same 0 m as one
+            # built neatly against it. Stated explicitly, or the chunk says "measured 0 m" and
+            # the assistant reasonably calls it a party wall.
+            crossings = evidence.get("encroaching_edges") or []
+            if crossings:
+                worst = max(crossings, key=lambda e: e.get("beyond_boundary_m") or 0.0)
+                outside = evidence.get("encroachment_area_sqm")
+                area_clause = f" — {outside} m2 of the building lies outside the plot" if outside else ""
+                details.append(
+                    f"ENCROACHMENT: the building outline crosses {len(crossings)} plot boundary "
+                    f"edge(s), reaching {worst.get('beyond_boundary_m')} m past the boundary over "
+                    f"{worst.get('along_edge_m')} m of its length{area_clause}. This is not a zero "
+                    f"setback and is not covered by any party-wall/adjacency permission: building "
+                    f"up to a boundary is allowed, building across it is not."
+                )
 
             if not details and reason:
                 details.append(f"Reason: {reason}.")
@@ -298,19 +512,169 @@ class JobChunker:
         ]
         total_clause = f" Total labelled area across all units: {total:.2f} m²." if total is not None else ""
 
+        # A superlative ("largest unit?") is otherwise answered from whichever individual chunks
+        # hybrid search happened to rank, which is a sample, not the extreme. Stating it here is
+        # what lets the generator refuse to compute one from [unit] chunks. Only labelled units
+        # get this: their areas are the drawing's own AREA= callouts, whereas [room] polygon
+        # areas run from fixture-scale slivers to the whole plot and have no such extreme.
+        measured = [u for u in units if u.get("area_sqm") is not None]
+        extremes_clause = ""
+        if measured:
+            largest = max(measured, key=lambda u: float(u["area_sqm"]))
+            smallest = min(measured, key=lambda u: float(u["area_sqm"]))
+            extremes_clause = (
+                f" Largest labelled unit: {largest.get('label') or 'unlabelled'} at "
+                f"{float(largest['area_sqm']):.2f} m² (floor "
+                f"{largest.get('floor') or 'unspecified'})."
+            )
+            if smallest is not largest:
+                extremes_clause += (
+                    f" Smallest labelled unit: {smallest.get('label') or 'unlabelled'} at "
+                    f"{float(smallest['area_sqm']):.2f} m² (floor "
+                    f"{smallest.get('floor') or 'unspecified'})."
+                )
+            if len(measured) < len(units):
+                extremes_clause += (
+                    f" These are extremes over the {len(measured)} unit(s) carrying an AREA= "
+                    f"callout, not over all {len(units)}; the rest are unlabelled and could be "
+                    f"larger or smaller."
+                )
+
         # Which storeys the building *has* is a different question from which storeys have
         # labelled units, and only the latter is derivable from the unit list: the sample's
         # first floor and roof carry no tenancy labels at all, so a chunk built from units
         # alone answered "which floors does this building have" with two of its four.
+        # "How many storeys" means occupiable ones. A roof level is drawn and named like a floor
+        # but is services only - it is why the assistant answered "4 storeys: ground, mezzanine,
+        # first and roof" for a G+M+1 building. The design model already separates the two lists;
+        # only the chunk was collapsing them.
         storeys = [str(f) for f in (data.get("floors_present") or [])]
+        occupiable = [str(f) for f in (data.get("occupiable_floors") or [])]
+        if not occupiable:
+            # `occupiable_floors` is absent on a design.json written before it existed, and
+            # treating that as "no occupiable storeys" reports a building with none. Fall back to
+            # the same rule build_design_model applies: everything drawn except the roof.
+            occupiable = [f for f in storeys if f != "roof"]
+        others = [f for f in storeys if f not in occupiable]
         code = str(data.get("height_code") or "")
         storey_clause = ""
         if storeys:
             storey_clause = (
-                f" Storeys present in the drawing: {', '.join(storeys)}"
+                f" The building has {len(occupiable)} occupiable storey(s): "
+                f"{', '.join(occupiable) or 'none identified'}"
                 + (f" (height code {code})" if code else "")
-                + ". Not every storey necessarily has labelled units."
+                + ". "
+                + (f"Also drawn, and NOT counted as occupiable storeys: {', '.join(others)} — a "
+                   f"roof level carries services, not accommodation, so do not include it in a "
+                   f"storey count. " if others else "")
+                + "Not every storey necessarily has labelled units."
             )
+
+        # A drawing that states its own storey count twice, differently, is reporting a defect -
+        # surface it rather than quoting whichever came first.
+        printed = [str(c) for c in (data.get("height_codes_annotated") or []) if str(c)]
+        if len(printed) > 1:
+            storey_clause += (
+                f" The drawing prints more than one height code — {', '.join(printed)} — which "
+                f"contradict each other about whether a mezzanine is built. Report the conflict "
+                f"and say which sources say what; do not silently pick one. The floor plans "
+                f"themselves draw {', '.join(occupiable) or 'no occupiable floor'}."
+            )
+
+        # A drawing can lay flats out room by room without ever writing FLAT-01 — this one leaves
+        # its entire first floor unlabelled — and then the unit schedule reads as a building with
+        # no homes in it. That is how "how many apartments?" got answered "none".
+        rooms: Dict[str, int] = data.get("dwelling_room_counts") or {}
+        homes = [u for u in units if str(u.get("kind")) in ("residential", "studio")]
+        by_floor: Dict[str, int] = data.get("dwellings_by_floor") or {}
+        dwelling_clause = ""
+        if by_floor:
+            # Resolved against the drawing's own storey plans, so this is a count rather than
+            # the label tally's upper bound. See design/depiction.py.
+            total = sum(by_floor.values())
+            breakdown = ", ".join(f"{floor} {count}" for floor, count in by_floor.items())
+            studios = [u for u in units if str(u.get("kind")) == "studio"]
+            studio_clause = (
+                f" {len(studios)} of them is labelled a studio ("
+                f"{', '.join(str(u.get('label')) for u in studios)}), which the parking condition "
+                f"treats differently from an apartment — report it separately."
+                if studios else ""
+            )
+            dwelling_clause = (
+                f" IMPORTANT for any question about apartments/flats/homes: the drawing lays out "
+                f"dwellings room by room without numbering them as units, so the unit schedule "
+                f"above lists only {len(homes)} — do NOT answer that the building has few or no "
+                f"apartments. Counting kitchens (conventionally one per dwelling) on each storey "
+                f"plan separately gives {total} dwelling(s): {breakdown}.{studio_clause} This is "
+                f"a resolved count, not a label tally: the storey plans were separated from each "
+                f"other and from the elevation/section views, so the same dwelling drawn in "
+                f"several projections is counted once. Quote it as the number of apartments."
+            )
+        elif rooms.get("KITCHEN", 0) > len(homes):
+            # No plan-view partition available (no reconcilable plot geometry), so these are raw
+            # label occurrences across every view and can only bound the answer from above.
+            dwelling_clause = (
+                f" IMPORTANT for any question about apartments/flats/homes: the drawing lays out "
+                f"dwellings room by room without numbering them as units — "
+                f"{', '.join(f'{k} x{v}' for k, v in rooms.items())} — while only {len(homes)} "
+                f"unit(s) above are labelled as a home. The schedule therefore under-reports the "
+                f"dwellings; do NOT answer that the building has no apartments. A kitchen is one "
+                f"per dwelling, so ~{rooms['KITCHEN']} is the best available estimate, and "
+                f"because it counts label occurrences across every view it is an upper bound. "
+                f"Say the drawing does not label its apartments individually and give the "
+                f"estimate as an upper bound rather than an exact count."
+            )
+
+        # Height: the topmost finished floor is not the building's height, the apex is. Both are
+        # carried so the difference can be stated instead of the wrong one being quoted.
+        height = data.get("building_height_m")
+        top_ffl = data.get("top_floor_level_m")
+        height_clause = ""
+        if height is not None:
+            height_clause = (
+                f" Overall building height: {height:g} m above datum — the highest level the "
+                f"drawing annotates (its apex/parapet)."
+            )
+            if top_ffl is not None and top_ffl < height:
+                height_clause += (
+                    f" Do not quote the topmost finished floor level ({top_ffl:g} m FFL) as the "
+                    f"building height; that is the floor of the top storey, not the top of the "
+                    f"building."
+                )
+
+        # Which plot the drawing governs is a cross-source question, and the sources disagree:
+        # the certificate names the subject, the title block states what the drawing believes it
+        # is, and the survey labels the neighbours. When the first two differ that is a real
+        # identity defect on the submission — the answer has to print both numbers rather than
+        # quietly reporting the reconciled one and hiding the conflict.
+        plot_no = str(data.get("plot_no") or "")
+        title_block = str(data.get("plot_no_title_block") or "")
+        parcels = [str(p) for p in (data.get("plot_no_parcel_labels") or []) if str(p)]
+        source = str(data.get("plot_no_source") or "")
+        plot_clause = ""
+        if plot_no:
+            if source == "certificate":
+                plot_clause = f" Subject plot: {plot_no}, established from the municipal certificate."
+            else:
+                origin = source.replace("_", " ") or "annotations"
+                plot_clause = (
+                    f" Subject plot: {plot_no} — PROVISIONAL, read from the drawing's {origin} and "
+                    f"not confirmed against a certificate. Say so rather than asserting it."
+                )
+            if title_block and title_block != plot_no:
+                plot_clause += (
+                    f" IDENTITY MISMATCH: the drawing's own title block prints plot {title_block}, "
+                    f"which is not the plot governed here ({plot_no}). Asked which plot this "
+                    f"drawing covers, print BOTH numbers — {plot_no} as the subject and "
+                    f"{title_block} as what the title block says — and call it a mismatch. Do not "
+                    f"smooth it over by reporting only one."
+                )
+            neighbours = [p for p in parcels if p != plot_no]
+            if neighbours:
+                plot_clause += (
+                    f" The survey also labels parcels {', '.join(neighbours)} along the boundaries; "
+                    f"those are neighbouring plots, not this one."
+                )
 
         chunks.append(Chunk(
             text=(
@@ -318,7 +682,9 @@ class JobChunker:
                 f"across {len(floor_order)} floor(s). Labelled area by floor (sum of each floor's "
                 f"unit AREA= callouts, not a geometry measurement): "
                 f"{'; '.join(floor_clauses) if floor_clauses else 'no units labelled'}."
-                f"{total_clause}{storey_clause} This is distinct from any compliance-report "
+                f"{total_clause}{extremes_clause}{plot_clause}{storey_clause}"
+                f"{height_clause}{dwelling_clause} "
+                f"This is distinct from any compliance-report "
                 f"built-up/coverage figure, which measures the building outline's greatest extent "
                 f"within the plot rather than summing labelled units."
             ),
@@ -353,7 +719,11 @@ class JobChunker:
         documents = (summary or {}).get("documents")
         if isinstance(documents, list) and documents:
             return [
-                {"layer_names": d.get("layer_names") or [], "texts": d.get("text_labels") or []}
+                {
+                    "layer_names": d.get("layer_names") or [],
+                    "texts": d.get("text_labels") or [],
+                    "counts": d.get("text_label_counts") or {},
+                }
                 for d in documents
                 if isinstance(d, dict)
             ]
@@ -363,43 +733,157 @@ class JobChunker:
             return []
         out: List[Dict[str, Any]] = []
         for doc in data.get("documents") or []:
-            texts: List[str] = []
+            counts: Dict[str, int] = {}
             for label in doc.get("text_labels") or []:
-                content = str(
+                # Same cleaning the digest applies, so a job ingested from either source produces
+                # identical chunks (see test_digest_and_full_file_produce_identical_chunks).
+                content = clean_text(str(
                     label.get("text_content") or label.get("text") or label.get("content") or ""
-                ).strip()
+                ))
                 if content:
-                    texts.append(content)
+                    counts[content] = counts.get(content, 0) + 1
             out.append({
                 "layer_names": list((doc.get("layer_table") or {}).keys()),
-                "texts": list(dict.fromkeys(texts)),
+                "texts": list(counts.keys()),
+                "counts": counts,
             })
         return out
 
+    def _units_chunk(self) -> List[Chunk]:
+        """What unit the drawing is drawn in — a different question from what the pipeline stores.
+
+        Everything downstream of the parser is millimetres, and the assistant was told so
+        globally, so "is this drawing in metres or millimetres?" got "millimetres". The drawing is
+        drawn in metres and rescaled x1000 on load; its own annotations say so too (+3.90 M FFL,
+        AREA=50.91SQ.M). Both facts are true of different things, and the distinction is exactly
+        what the question asks about, so it is stated explicitly here.
+        """
+        summary = self._load("cad_model_summary.json") or {}
+        units = summary.get("units") or {}
+        source_unit = str(units.get("source_unit") or "")
+        if not source_unit:
+            return []
+
+        scale = units.get("scale_to_mm")
+        drawn_in = (
+            "metres" if isinstance(scale, (int, float)) and abs(float(scale) - 1000.0) < 1e-6
+            else "millimetres" if isinstance(scale, (int, float)) and abs(float(scale) - 1.0) < 1e-6
+            else f"a unit scaled x{scale} to millimetres"
+        )
+        assumed = "ASSUMED" in source_unit.upper() or "OVERRIDE" in source_unit.upper()
+        return [Chunk(
+            text=(
+                f"Drawing units for project {self.job_id}: the drawing itself is drawn in "
+                f"{drawn_in} (parser unit '{source_unit}', scale to millimetres {scale}). "
+                + ("This is the configured/assumed unit rather than one read reliably from the "
+                   "DWG header, but the drawing's own annotations agree — levels are written with "
+                   "an M suffix and areas as SQ.M — and the measured plot polygon matches the "
+                   "certificate's stated area, which only holds if the raw coordinates are metres. "
+                   if assumed else "")
+                + "Separately, every geometric figure in this project's extracted data — wall "
+                "lengths, room areas, coordinates, clearances — has already been converted to "
+                "millimetres (or mm²/m² where stated). So: the drawing is in "
+                f"{drawn_in}; the extraction artifacts are in millimetres. Do not answer "
+                "'what units is this drawing in' with the pipeline's canonical unit."
+            ),
+            metadata=self._meta("units_summary"),
+        )]
+
     def _chunk_cad_model(self) -> List[Chunk]:
+        """Layer names, the drawing's full label inventory, and its prose notes.
+
+        The label chunk used to show `unique[:40]` of 226 and was not in the always-include set,
+        so what the assistant saw of the drawing's own text was 40 title-block entries - DRAWN,
+        CHECKED BY, SEWA, ETISALAT, the copyright notice - and nothing else. Every semantically
+        useful label sat past the cut: BATH at 92, SHOP-01 at 115, MEZZANINE-01 at 127, the
+        +14.40 M apex level at 141, LIFT at 148, PARKING at 151, PLOT 9903 at 186, STUDIO at 192.
+        The two that *did* survive were '9904' (the title block's plot number, which the
+        certificate contradicts) and 'PROPOSED :- (G+1) BUILDING' (which omits the mezzanine) -
+        so the only drawing text reaching the model was precisely its two wrong values.
+
+        The whole inventory is 4,127 characters once the formatting runs are stripped, which is
+        small enough to carry in full - and carrying it in full is what makes "is there a swimming
+        pool?" answerable, since absence cannot be established from a sample. Prose notes (the
+        copyright block, the general notes) are split out: they are three quarters of the
+        characters, they are not labels, and one of them - the 20 cm external wall spec - is a
+        real fact worth retrieving on its own.
+        """
         chunks: List[Chunk] = []
+        # Resolved by the geometry stage, which is the only place the drawing's storey plans are
+        # known; the label inventory itself only ever sees occurrence counts. Absent on a job with
+        # no reconcilable plot geometry, and the wording below adapts to that.
+        physical: Dict[str, int] = (self._load("design.json") or {}).get("label_physical_counts") or {}
 
         for doc in self._cad_documents():
             names = doc["layer_names"]
             if names:
                 chunks.append(Chunk(
                     text=(
-                        f"Drawing layers: {', '.join(names[:30])}. "
-                        f"Total {len(names)} layer(s)."
+                        f"Drawing layers ({len(names)} in total, all listed): "
+                        f"{', '.join(names)}."
                     ),
                     metadata=self._meta("layer_summary"),
                 ))
 
-            # Text labels (actual DXF text — room names, annotations, etc.)
+            counts: Dict[str, int] = doc.get("counts") or {}
             unique = list(dict.fromkeys(doc["texts"]))
-            if unique:
+            labels = [t for t in unique if len(t) <= _MAX_LABEL_CHARS]
+            notes = [t for t in unique if len(t) > _MAX_LABEL_CHARS]
+
+            if labels:
+                # Sorted, not in drawing order: this list is looked *up*, not read, and 216
+                # comma-separated entries in the order the sheet happens to draw them is a wall of
+                # text to scan. Alphabetical also puts a label's variants next to each other
+                # (BATH / BATH ROOM, ROOF-01 / ROOF-02).
+                rendered = ", ".join(
+                    repr(t)
+                    + (f" x{counts[t]}" if counts.get(t, 1) > 1 else "")
+                    + (f" [{physical[t.strip().upper()]} physical]"
+                       if t.strip().upper() in physical else "")
+                    for t in sorted(labels)
+                )
+                # Whether "xN" can be improved on depends on the geometry having found the
+                # storey plans, so the guidance has to match what this particular chunk carries.
+                if physical:
+                    count_guidance = (
+                        "'xN' is how many times that text occurs, which counts depictions, not "
+                        "objects — a drawing labels the same room again in every plan, section "
+                        "and elevation it appears in. Where a label also carries "
+                        "'[N physical]', that is the resolved object count: the storey plans "
+                        "were separated from each other and from the elevation/section views, so "
+                        "each object is counted once, and vertical elements like a lift shaft "
+                        "that appear on every storey plan are counted once for the building. "
+                        "ALWAYS quote the [N physical] figure when one is present, as an exact "
+                        "count — not xN, and not as an upper bound. Fall back to xN as an upper "
+                        "bound only for labels with no physical figure."
+                    )
+                else:
+                    count_guidance = (
+                        "'xN' is how many times that text occurs. It counts label occurrences, "
+                        "not physical objects — a drawing labels the same room again in every "
+                        "plan, section and elevation it appears in — so quote xN as an upper "
+                        "bound on the physical count and say which it is."
+                    )
                 chunks.append(Chunk(
                     text=(
-                        f"Text labels in drawing: "
-                        f"{', '.join(repr(t) for t in unique[:40])}. "
-                        f"Total {len(unique)} unique label(s)."
+                        f"Complete text-label inventory for the drawing — all {len(labels)} "
+                        f"distinct labels, alphabetical, nothing omitted: {rendered}. "
+                        f"Labels are written as the draughtsman abbreviated them, so match a "
+                        f"question's wording against the abbreviation as well as the full word "
+                        f"(a bathroom may be labelled BATH, TOI or WC; a lift LIFT or ELEV) and "
+                        f"scan this whole list before answering. Quote the label(s) you matched. "
+                        f"Only if nothing in the list matches under any spelling is the feature "
+                        f"genuinely absent — and then the answer is zero/none, stated plainly, "
+                        f"not 'not enough information', because this list is complete. "
+                        f"{count_guidance}"
                     ),
                     metadata=self._meta("text_labels"),
+                ))
+
+            for index, note in enumerate(notes, 1):
+                chunks.append(Chunk(
+                    text=f"Drawing note {index} (general/title-block prose): \"{note}\"",
+                    metadata=self._meta("drawing_note"),
                 ))
 
         return chunks
@@ -420,11 +904,66 @@ class JobChunker:
         longest = max((float(e.get("length") or 0) for e in edges), default=0.0)
         door_count = sum(1 for o in openings if o.get("type") == "door")
         window_count = sum(1 for o in openings if o.get("type") == "window")
-        unmatched_clause = (
-            f" {len(unmatched)} additional door/window entit{'y' if len(unmatched) == 1 else 'ies'} "
-            f"could not be matched to a wall and are not included in this count."
-            if unmatched
-            else ""
+
+        # An opening is one *placed door/window symbol that could be tied to a wall* — not the
+        # building's door count, and the difference is large enough that stating it flatly
+        # misleads. On the sample 675 further door/window primitives are elevation/section
+        # linework and 21 placed symbols (the door-schedule legend: D75, D200, ...) sit metres
+        # from any wall, so 14 is a floor, not a total. Saying so in the chunk is what stops the
+        # assistant reporting it as "the building has 14 doors" — the same mistake it made with
+        # the previous per-primitive figure of 813.
+        # `unmatched_openings` holds both exclusion reasons; the summary counts them separately.
+        # Reading len() here reports their sum as the wall-attribution failure alone.
+        unattributed = summary.get("unmatched_opening_count", len(unmatched))
+        depiction = summary.get("depiction_linework_count")
+
+        # The headline number is how many door/window symbols the drawing *places*, which is what
+        # "how many doors" means; whether each could then be tied to a wall is a separate question
+        # that legitimately fails for the door-schedule legend. Quoting only the wall-attributed
+        # subset made the assistant refuse a question the drawing does answer.
+        placed = summary.get("placed_opening_counts") or {}
+        placed_clause = ""
+        if placed:
+            placed_clause = (
+                f" The drawing places {placed.get('door', 0)} door symbol(s) and "
+                f"{placed.get('window', 0)} window symbol(s) in total — quote these as the "
+                f"door/window counts. Of those, {door_count} door(s) and {window_count} window(s) "
+                f"could be tied to a specific wall"
+                + (f"; the remaining {unattributed} sit away from the plans (the door/window "
+                   f"schedule legend)" if unattributed else "")
+                + "."
+            )
+        caveat_clause = (
+            f" A further {depiction} door/window primitive(s) are linework drawn directly "
+            f"(elevation/section depiction of openings already counted above), not additional "
+            f"openings, and are excluded."
+            if depiction else ""
+        )
+
+        faces = summary.get("enclosed_face_count")
+        narrow = summary.get("faces_rejected_too_narrow")
+        room_clause = (
+            f" Room detection found {faces} enclosed face(s), of which {narrow} were narrower "
+            f"than a wall (cavities between wall lines) and excluded, leaving "
+            f"{summary.get('room_count', 0)} candidate room(s). These are unlabelled geometric "
+            f"faces, not named rooms."
+            if faces else ""
+        )
+
+        # The wall figures are drawn linework, and the gap between that and a physical wall
+        # length is large enough that quoting the raw number misleads: the sheet answered
+        # "how much wall is there?" with 6,828 m for a 645 m2 three-storey building. Two
+        # separate multipliers are at work and neither is recoverable from this artifact, so
+        # the chunk states what the number is instead of implying it is a measurement.
+        wall_caveat = (
+            " These wall figures are DRAWN LINEWORK, not a physical wall quantity, and the "
+            "difference is a large multiple rather than a rounding error. A wall is drawn as two "
+            "parallel lines, so each one contributes roughly twice its length; and every storey "
+            "is drawn on its own plan, with the building drawn again in section and elevation, so "
+            "the same wall is measured several times over. Do NOT quote the total as 'the "
+            "building has N metres of wall'. Report it as the total length of wall linework in "
+            "the drawing, and say it is an upper bound on the physical wall length by an "
+            "undetermined factor. The segment count carries the same caveat."
         )
 
         return [Chunk(
@@ -432,10 +971,12 @@ class JobChunker:
                 f"Wall network for project {self.job_id}: "
                 f"{summary.get('wall_edge_count', len(edges))} wall segment(s) across "
                 f"{summary.get('wall_network_count', 0)} connected network(s). "
-                f"Total wall length: {total_length:.0f} mm ({total_length / 1000:.1f} m). "
-                f"Longest wall: {longest:.0f} mm. "
-                f"{summary.get('opening_count', len(openings))} opening(s): "
-                f"{door_count} door(s), {window_count} window(s).{unmatched_clause}"
+                f"Total wall linework length: {total_length:.0f} mm ({total_length / 1000:.1f} m). "
+                f"Longest single segment: {longest:.0f} mm. "
+                f"{summary.get('opening_count', len(openings))} opening(s) attributed to a wall: "
+                f"{door_count} door(s), {window_count} window(s)."
+                f"{wall_caveat}"
+                f"{placed_clause}{caveat_clause}{room_clause}"
             ),
             metadata=self._meta("spatial_summary"),
         )]

@@ -41,7 +41,7 @@ import logging
 import math
 import os
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set
 
 from dxf.blocks import BlockCatalog, BlockDefinition
 from envvars import getenv
@@ -195,6 +195,17 @@ class AsposeDwgParser:
             self._emit("DWG read failed", {"error": str(exc)})
             return result
 
+        try:
+            self._parse_into(result, cad_image)
+        finally:
+            release_image(image)
+        return result
+
+    def _parse_into(self, result: DXFParseResult, cad_image: Any) -> DXFParseResult:
+        """Walk an already-loaded CadImage into `result`. Split out so `parse` can guarantee the
+        image is released on every exit path -- see `release_image`."""
+        dwg_path = result.source_path
+
         unit_scale, unit_override_warning = _resolve_unit_scale_to_mm()
         if unit_override_warning:
             result.warnings.append(unit_override_warning)
@@ -293,13 +304,30 @@ class AsposeDwgParser:
         catalog = BlockCatalog()
         names = list(cad_image.block_entities.keys_typed)
         blocks = list(cad_image.block_entities.values_typed)
+        by_name = dict(zip(names, blocks))
+
+        # Reading a block's entity list is a .NET call and the expensive part of this method, so
+        # the reference scan below and the catalog build share one read per block.
+        cache: Dict[str, List[Any]] = {}
+
+        def raw_entities(block_name: str) -> List[Any]:
+            if block_name not in cache:
+                block = by_name.get(block_name)
+                try:
+                    cache[block_name] = list(block.entities) if block is not None else []
+                except Exception as exc:  # a malformed block must not abort the whole parse
+                    result.warnings.append(f"Block {block_name!r}: entities unreadable ({exc})")
+                    cache[block_name] = []
+            return cache[block_name]
+
+        referenced = _referenced_anonymous_blocks(cad_image, names, raw_entities)
 
         for name, block in zip(names, blocks):
-            if name.startswith("*"):
+            if not _is_catalogable_block(name, referenced):
                 continue
 
             entities: List[NormalizedEntity] = []
-            for e in block.entities:
+            for e in raw_entities(name):
                 normalized = self._normalize_entity(e, result, is_block_context=True)
                 if normalized is not None:
                     entities.append(normalized)
@@ -813,12 +841,45 @@ def _apply_license_if_configured(cad_module: Any, result: DXFParseResult) -> Non
         return
     license_path = os.getenv("ASPOSE_CAD_LICENSE_PATH", "").strip()
     if not license_path:
+        # Evaluation mode does not fail - it silently returns a fraction of the drawing. On the
+        # sample DWG that is 2,175 entities instead of 27,971, which is too little geometry for
+        # any plot boundary to reconcile, so setback/coverage/encroachment all quietly fall back
+        # to the annotation-only path while the run still reports success. Nothing downstream can
+        # distinguish that from a drawing that genuinely has little in it, so say it here.
+        result.warnings.append(
+            "ASPOSE_CAD_LICENSE_PATH is not set, so Aspose.CAD is parsing in evaluation mode. "
+            "Evaluation mode silently truncates the drawing to a fraction of its entities; "
+            "geometry-measured findings will be missing or wrong. Set it in .env (the CLI entry "
+            "points read .env via envvars.load_dotenv) before trusting any measurement."
+        )
         return
     try:
         cad_module.License().set_license(license_path)
         _LICENSE_APPLIED = True
     except Exception as exc:  # noqa: BLE001
         result.warnings.append(f"Failed to apply Aspose.CAD license from {license_path}: {exc}")
+
+
+def release_image(image: Any) -> None:
+    """Release a loaded Aspose image and the native object graph behind it.
+
+    `aspose.cad.Image` has **no `dispose()`** - it is a context manager, exposing `__enter__` /
+    `__exit__` and a `disposed` flag. `design/dwg_reader.py` called `image.dispose()` inside a
+    bare `except Exception: pass`, so that call raised `AttributeError` on every single run and
+    the image was never released; this module did not attempt release at all. Both therefore held
+    a whole DWG's worth of native/.NET objects (4,012 blocks, 20k+ entities on the sample) alive
+    for the rest of the process, to be finalized at some arbitrary later point - concurrently
+    with whatever stage happened to be running.
+
+    That is a resource leak on its own terms. It is also the leading suspect for the intermittent
+    corruption in the spatial stage (a `code` object read where a float belongs, and an outright
+    access violation) - though that is a hypothesis, not something reproduced: see the E9 note.
+    """
+    try:
+        if not getattr(image, "disposed", False):
+            image.__exit__(None, None, None)
+    except Exception as exc:  # noqa: BLE001 - release is best effort, but must not be silent
+        LOGGER.warning("Aspose image release failed (%s): native resources held until GC", exc)
 
 
 def _short_type_name(entity: Any) -> str:
@@ -828,6 +889,87 @@ def _short_type_name(entity: Any) -> str:
         return str(entity.get_type()).rsplit(".", 1)[-1]
     except Exception:  # noqa: BLE001
         return type(entity).__name__
+
+
+def _is_layout_block(name: str) -> bool:
+    """`*Model_Space` / `*Paper_Space*` - containers, not reusable block definitions.
+
+    Their contents *are* the drawing and are read as entities, so cataloguing them would
+    duplicate the whole of model space as a block definition.
+    """
+    lowered = name.lower()
+    return lowered.startswith("*model_space") or lowered.startswith("*paper_space")
+
+
+def _is_catalogable_block(name: str, referenced_anonymous: Set[str]) -> bool:
+    """Should this block be normalized into the catalog INSERT expansion resolves against?
+
+    This used to skip every name starting with `*`, which reads as "skip the layout containers"
+    but is far broader: AutoCAD also names *anonymous* blocks that way. On the sample drawing 70
+    of the 104 door INSERTs place `*U####` blocks, so they resolved to nothing, logged "INSERT
+    references missing block definition", and contributed no geometry at all - and because the
+    normalizer drops INSERT entities once expanded, a placement that expands to nothing vanishes
+    without trace. Two thirds of the building's doors were simply absent from every artifact.
+
+    Anonymous blocks are admitted only when an INSERT actually places one. That keeps the
+    correctness fix from dragging in the 3,342 `*D####` dimension blocks (24,779 entities), which
+    no INSERT references on any drawing - a DIMENSION entity owns its `*D` block directly, and
+    `design/dwg_reader.py` reads those from `block_entities` itself rather than from this catalog.
+    """
+    if _is_layout_block(name):
+        return False
+    if not name.startswith("*"):
+        return True
+    return name in referenced_anonymous
+
+
+def _insert_targets(entities: Iterable[Any]) -> Set[str]:
+    """Block names placed by INSERT entities in `entities`."""
+    from aspose.cad.fileformats.cad.cadobjects import CadInsertObject
+    from aspose.pycore import cast
+
+    targets: Set[str] = set()
+    for entity in entities:
+        if _short_type_name(entity) != "CadInsertObject":
+            continue
+        try:
+            name = str(getattr(cast(CadInsertObject, entity), "name", "") or "")
+        except Exception:  # noqa: BLE001 - one unreadable INSERT must not abort discovery
+            continue
+        if name:
+            targets.add(name)
+    return targets
+
+
+def _referenced_anonymous_blocks(
+    cad_image: Any,
+    names: Sequence[str],
+    raw_entities: Callable[[str], List[Any]],
+) -> Set[str]:
+    """Anonymous (`*`-prefixed, non-layout) block names some INSERT places, transitively.
+
+    Seeded from every root an INSERT can be reached from - the image's own entities, the layout
+    blocks, and every named block (all of which are catalogued regardless, so whatever they place
+    must be catalogued too) - then followed through nested INSERTs to a fixpoint, since an
+    anonymous block may itself place another.
+    """
+    seen: Set[str] = set()
+    frontier: List[str] = []
+
+    def admit(targets: Set[str]) -> None:
+        for target in targets:
+            if target.startswith("*") and not _is_layout_block(target) and target not in seen:
+                seen.add(target)
+                frontier.append(target)
+
+    admit(_insert_targets(getattr(cad_image, "entities", []) or []))
+    for name in names:
+        if _is_layout_block(name) or not name.startswith("*"):
+            admit(_insert_targets(raw_entities(name)))
+
+    while frontier:
+        admit(_insert_targets(raw_entities(frontier.pop())))
+    return seen
 
 
 def _point_xyz(point: Any) -> List[float]:

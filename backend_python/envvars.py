@@ -58,3 +58,44 @@ def getenv(name: str, default: Optional[str] = None) -> Optional[str]:
 def reset_warnings() -> None:
     """Clear the once-per-variable warning state (tests only)."""
     _warned.clear()
+
+
+def load_dotenv(root_dir: Optional["Path"] = None) -> bool:
+    """Load the repo-root `.env` into os.environ. Returns True if a file was read.
+
+    This lived privately inside `api/main.py`, so only the API server ever got these settings
+    and every CLI entry point ran without them. That is not a cosmetic difference: `.env` carries
+    `ASPOSE_CAD_LICENSE_PATH`, and without it Aspose.CAD parses in evaluation mode, which
+    silently truncates a drawing to a fraction of its entities (the sample DWG yields 2,175
+    instead of 27,971 - and with that little geometry no plot boundary reconciles, so the whole
+    measured-compliance path degrades to the annotation-only fallback while reporting success).
+    It also carries `DWG_ASSUMED_UNIT`, whose absence is the 1000x unit-scale bug noted above.
+    A CLI run and an API run have to see the same settings or they are not the same pipeline.
+    """
+    from pathlib import Path
+
+    root = Path(root_dir) if root_dir is not None else Path(__file__).resolve().parents[1]
+    env_path = root / ".env"
+    if not env_path.exists():
+        return False
+
+    override_existing = (getenv("DWG_DOTENV_OVERRIDE", "1") or "1").strip().lower() not in {
+        "0", "false", "no",
+    }
+
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        LOGGER.warning("Could not read %s: %s", env_path, exc)
+        return False
+
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and (override_existing or key not in os.environ):
+            os.environ[key] = value
+    return True

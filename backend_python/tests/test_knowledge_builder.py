@@ -223,6 +223,44 @@ class TestKnowledgeBuilder(unittest.TestCase):
             self.assertEqual(q["type"], "rooms_with_windows")
             self.assertEqual(len(q["results"]), 1)
 
+    def test_page_entity_count_reads_the_producers_entity_ids_key(self) -> None:
+        """page_semantic.json writes "entity_ids", not "entities".
+
+        The builder used to read `page_raw["entities"]`, a key
+        process_dwg._write_page_semantic never emits, so every page in every
+        real run reported page_entity_count == 0 (13,525 entities on the
+        sample job). The fixture above uses the legacy "entities" shape, so
+        only a producer-shaped page catches the regression.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spatial_path, semantic_path = self._write_inputs(root)
+
+            page_semantic = json.loads(semantic_path.read_text(encoding="utf-8"))
+            page = page_semantic["pages"][0]
+            # Restate the page exactly as _write_page_semantic writes it.
+            entity_ids = [entity["id"] for entity in page.pop("entities")]
+            page["entity_ids"] = entity_ids
+            page["entity_counts"] = {"LINE": 4, "POINT": 2, "INSERT": 1}
+            semantic_path.write_text(json.dumps(page_semantic, indent=2), encoding="utf-8")
+
+            model = build_knowledge_model(
+                spatial_path, semantic_path, root / "building_knowledge_model.json"
+            )
+
+            provenance = model["building"]["pages"][0]["provenance"]
+            self.assertEqual(provenance["page_entity_count"], len(entity_ids))
+            self.assertEqual(provenance["page_entity_count"], 7)
+
+    def test_page_entity_count_falls_back_to_entity_counts(self) -> None:
+        """A page carrying only the per-type tally still reports a real total."""
+        from knowledge.builder import _page_entity_count
+
+        self.assertEqual(_page_entity_count({"entity_ids": ["a", "b"]}), 2)
+        self.assertEqual(_page_entity_count({"entities": [{}, {}, {}]}), 3)
+        self.assertEqual(_page_entity_count({"entity_counts": {"LINE": 10, "ARC": 5}}), 15)
+        self.assertEqual(_page_entity_count({}), 0)
+
     def test_phase19_graph_traversal_and_query_api(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

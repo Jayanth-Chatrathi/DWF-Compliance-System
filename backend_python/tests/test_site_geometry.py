@@ -101,6 +101,78 @@ class TestMeasurement(unittest.TestCase):
         self.assertLess(site.built_up_area_sqm, site.footprint_area_sqm)
         self.assertAlmostEqual(site.built_up_area_sqm, 27.0 * 21.5, places=1)
 
+
+# The outline crosses the bottom edge by 1.2 m over 27 m of its 30 m length: 32.4 m2 outside.
+OVERSAILING = [(3000.0, -1200.0), (30000.0, -1200.0), (30000.0, 21500.0), (3000.0, 21500.0)]
+
+
+class TestEncroachment(unittest.TestCase):
+    """`edge.distance(footprint)` is a magnitude, so it bottoms out at 0.0: a building
+    crossing the boundary and one built exactly on it were indistinguishable. The sample's
+    outline oversails by 2.075 m across 18.5 m -- 38.39 m2 on land outside the plot -- and
+    was reported as "0.000 m clearance, built hard against the boundary".
+    """
+
+    def _oversailing_site(self, plot=PLOT, footprint=OVERSAILING):
+        return build_site_geometry(
+            _semantic([_entity("plot-1", "plot", plot), _entity("foot-1", "plot", footprint)]),
+            plot_area_sqm=PLOT_AREA_SQM,
+        )
+
+    def test_crossed_edge_reports_depth_and_width(self) -> None:
+        site = self._oversailing_site()
+
+        crossed = site.encroaching_edges()
+        self.assertEqual(len(crossed), 1)
+        self.assertAlmostEqual(crossed[0].encroachment_m, 1.2, places=3)
+        self.assertAlmostEqual(crossed[0].encroachment_width_m, 27.0, places=3)
+
+    def test_total_area_outside_the_plot_is_reported(self) -> None:
+        site = self._oversailing_site()
+
+        self.assertAlmostEqual(site.encroachment_area_sqm, 27.0 * 1.2, places=2)
+        self.assertAlmostEqual(
+            site.encroachment_area_sqm, site.footprint_area_sqm - site.built_up_area_sqm, places=2
+        )
+
+    def test_crossed_edge_still_measures_zero_clearance(self) -> None:
+        """clearance_m keeps its meaning (clear distance); encroachment is the new fact."""
+        site = self._oversailing_site()
+
+        self.assertEqual(site.encroaching_edges()[0].clearance_m, 0.0)
+
+    def test_touching_without_crossing_is_not_an_encroachment(self) -> None:
+        """The default fixture is flush with the right and top edges -- 0.0 m clear, but
+        entirely inside the plot. That is a party wall, not an encroachment."""
+        site = build_site_geometry(_default_semantic(), plot_area_sqm=PLOT_AREA_SQM)
+
+        self.assertEqual(site.encroaching_edges(), [])
+        self.assertEqual(site.encroachment_area_sqm, 0.0)
+        self.assertIn(0.0, site.clearances_m())
+
+    def test_encroachment_is_rotation_invariant(self) -> None:
+        site = self._oversailing_site(_rotate(PLOT, 26.5), _rotate(OVERSAILING, 26.5))
+
+        crossed = site.encroaching_edges()
+        self.assertEqual(len(crossed), 1)
+        self.assertAlmostEqual(crossed[0].encroachment_m, 1.2, places=2)
+        self.assertAlmostEqual(crossed[0].encroachment_width_m, 27.0, places=2)
+
+    def test_clockwise_plot_ring_measures_the_same(self) -> None:
+        """The outward normal depends on ring orientation; a drawing may wind either way."""
+        site = self._oversailing_site(list(reversed(PLOT)), OVERSAILING)
+
+        crossed = site.encroaching_edges()
+        self.assertEqual(len(crossed), 1)
+        self.assertAlmostEqual(crossed[0].encroachment_m, 1.2, places=3)
+
+    def test_encroachment_is_disclosed_as_a_warning(self) -> None:
+        site = self._oversailing_site()
+
+        warning = next((w for w in site.warnings if "beyond the plot boundary" in w), "")
+        self.assertTrue(warning, "an encroachment must be surfaced, not left in a field")
+        self.assertIn("not a zero setback", warning)
+
     def test_ignores_an_outline_mostly_outside_the_plot(self) -> None:
         """A neighbouring building drawn alongside must not be mistaken for this plot's."""
         neighbour = [(28000.0, 0.0), (58000.0, 0.0), (58000.0, 21500.0), (28000.0, 21500.0)]

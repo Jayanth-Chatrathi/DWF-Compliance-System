@@ -1,6 +1,7 @@
 .env
 !.env.example
 googleapi.txt
+openaiapi.txt
 CLOUDCONVERT_API_KEY
 CLOUDCONVERT_ENDPOINT
 

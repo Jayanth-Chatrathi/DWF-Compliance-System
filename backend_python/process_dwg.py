@@ -19,12 +19,14 @@ import logging
 import os
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cad.knowledge import KnowledgeBuilder
+from design.annotations import clean_text
 from compliance.engine import evaluate_knowledge_model_file, evaluate_knowledge_model_file_with_rules
 from compliance.report import write_report
 from dwg.isolation import run_isolated
@@ -32,7 +34,7 @@ from dwg.pages import segment_dwg_pages
 from dwg.parser import AsposeDwgParser, parse_dwg_isolated
 from dxf.parser import DXFParser, DXFParseResult
 from entity_store.registry import EntityRegistry
-from envvars import getenv
+from envvars import getenv, load_dotenv
 from geometry.normalizer import normalize_pages_directory
 from knowledge.builder import build_knowledge_model
 from relations.engine import RelationEngine
@@ -82,6 +84,20 @@ def _make_stage_progress_relay(
     return _relay
 
 
+# The parser reports no per-entity classification confidence: `NormalizedEntity` has no such
+# field, and reading a DWG is not a probabilistic inference in the first place. Anything asserted
+# here is therefore fabricated - and the classifier *spends* it. `EntityClassifier` weights this
+# value at `_W_SEM_CONFIDENCE` (0.30) against `CLASSIFICATION_THRESHOLD` (0.40), so the 1.0 this
+# used to claim handed every entity 75% of a classification before a single piece of real evidence
+# was examined. `_classify_line` then needed only `_W_LENGTH_SIGNAL` (0.22, for any line between
+# 200 mm and 50 m - 70% of the sample drawing's lines) to reach 0.52 and return WALL with no layer
+# corroboration at all: 4,977 walls on the sample of which 54.6% were furniture, the sheet border,
+# stair treads and level annotations, and 7,790 m of "wall" in a 645 m2 three-storey building.
+# Reporting the absence honestly lets the threshold mean what it says; WALL now has to be
+# corroborated by a wall-purpose layer, and the count drops to 2,861, all of them on one.
+_NO_PARSE_CONFIDENCE = 0.0
+
+
 def _build_cad_model_from_parsed(
     parsed: DXFParseResult,
     domain_profile: str = "building",
@@ -91,13 +107,13 @@ def _build_cad_model_from_parsed(
         "file": parsed.source_path.name,
         "entity_count": len(parsed.entities),
         "type_counts": {},
-        "average_confidence": 1.0,
+        "average_confidence": _NO_PARSE_CONFIDENCE,
         "entities": [
             {
                 "entity_id": e.entity_id,
                 "type": e.entity_type.value,
                 "primitive_type": e.entity_type.value,
-                "confidence": 1.0,
+                "confidence": _NO_PARSE_CONFIDENCE,
                 "evidence": list(e.evidence),
                 "geometry": dict(e.geometry),
                 "layer": e.layer,
@@ -123,20 +139,33 @@ def _cad_document_digest(document: Dict[str, Any]) -> Dict[str, Any]:
     per-entity arrays, the classification evidence records, or the wall topology. Extracting
     them here (cad_model is already in memory) is what lets rag/chunker.py stop parsing a
     multi-gigabyte file to reach well under a megabyte of it.
+
+    Labels are stripped of their MTEXT formatting runs on the way through. They used to be copied
+    verbatim, so what reached the retriever was
+    `{\\fVerdana|b0|i0|c0|p34;GROUND FLOOR PLAN}` rather than `GROUND FLOOR PLAN` - the codes are
+    most of the string, they defeat keyword matching on the words that matter, and 6,169 raw
+    characters cleaned down to 4,127. `design/annotations.clean_text` already did exactly this
+    stripping for the design path; this reuses it rather than growing a second implementation.
+
+    Occurrence counts are kept alongside the deduplicated list. The drawing labels the same room
+    once per view it appears in, so the count is an upper bound on how many physical objects
+    exist - but it is the only quantitative signal here at all, and without it a question like
+    "how many bathrooms" has nothing to work from but the word BATH appearing once.
     """
-    texts: List[str] = []
+    counts: Counter = Counter()
     for label in document.get("text_labels") or []:
-        content = str(label.get("text_content") or label.get("text") or label.get("content") or "").strip()
-        if content:
-            texts.append(content)
+        content = str(label.get("text_content") or label.get("text") or label.get("content") or "")
+        cleaned = clean_text(content)
+        if cleaned:
+            counts[cleaned] += 1
     return {
         "source_file": document.get("source_file", ""),
         "entity_count": document.get("entity_count", 0),
         "type_counts": dict(document.get("type_counts") or {}),
         "layer_names": list((document.get("layer_table") or {}).keys()),
-        # Deduplicated in insertion order: a drawing repeats the same label across views, and
-        # the chunker deduplicates anyway.
-        "text_labels": list(dict.fromkeys(texts)),
+        # Deduplicated in first-appearance order; `text_label_counts` carries the multiplicity.
+        "text_labels": list(counts.keys()),
+        "text_label_counts": dict(counts),
     }
 
 
@@ -402,6 +431,17 @@ def process_dwg(
                     "document_count": cad_model.get("document_count", 0),
                     "global_type_counts": cad_model.get("global_type_counts", {}),
                     "warning_count": len(cad_model.get("warnings", []) or []),
+                    # What unit the drawing itself is drawn in, and what everything downstream was
+                    # rescaled to. Only dxf_semantic.json carried this, and at 23 MB nothing reads
+                    # that file for one small block - so "is this drawing in metres or
+                    # millimetres?" had no source at all, and was answered "millimetres" from the
+                    # canonical unit of the pipeline's own geometry, which is a different question.
+                    "units": {
+                        "source_unit": parsed.source_unit,
+                        "scale_to_mm": parsed.unit_scale_to_mm,
+                        "insunits_code": parsed.insunits_code,
+                        "canonical_unit": "MILLIMETERS",
+                    },
                     "documents": [_cad_document_digest(doc) for doc in cad_model.get("documents", [])],
                 },
                 indent=2,
@@ -552,6 +592,13 @@ def process_dwg(
     except Exception as exc:  # noqa: BLE001
         LOGGER.exception("DWG processing failed for %s", dwg_path)
         report["errors"].append(str(exc))
+        # `conversion_status` is set to "completed" as soon as the DWG *read* succeeds, which is
+        # long before the model-building stages. Leaving it there when a later stage raised makes
+        # processing_report.json / run_manifest.json read as a clean run that merely happens to
+        # carry an error string - and the artifacts it claims are on disk are partial or absent.
+        # api/routes.py catches this (it fails the job when `errors` is non-empty), but the CLI
+        # and anything reading the manifest do not.
+        report["conversion_status"] = "failed"
         _emit_progress(progress_callback, "Failed", "Pipeline exception raised", 100, {"error": str(exc)})
     finally:
         report["processing_time_seconds"] = round(time.perf_counter() - start, 4)
@@ -598,6 +645,11 @@ def main() -> int:
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+    # CLI only (the API loads .env itself in api/main.py). Without it this runs Aspose.CAD
+    # unlicensed, which truncates the parse to a fraction of the drawing -- see
+    # envvars.load_dotenv.
+    load_dotenv()
 
     regulations = Path(args.regulations) if args.regulations else None
     result = process_dwg(

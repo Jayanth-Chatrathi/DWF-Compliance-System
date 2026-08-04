@@ -94,5 +94,98 @@ class TestCallSitesUseTheHelper(unittest.TestCase):
             self.assertEqual(_resolve_unit_scale_to_mm()[0], 10.0)
 
 
+class TestLoadDotenv(unittest.TestCase):
+    """`.env` used to be read by a private helper inside api/main.py, so only the API server
+    got these settings. A CLI run therefore had no ASPOSE_CAD_LICENSE_PATH and parsed in
+    Aspose.CAD's evaluation mode, which truncates the drawing to a fraction of its entities
+    (2,175 of 27,971 on the sample) -- too little for any plot boundary to reconcile, so every
+    geometry-measured finding silently vanished while the run still reported success.
+    """
+
+    def _write(self, root, body: str):
+        (root / ".env").write_text(body, encoding="utf-8")
+
+    def test_values_reach_the_environment(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root, "ASPOSE_CAD_LICENSE_PATH=C:\\lic\\a.lic\nDWG_ASSUMED_UNIT=m\n")
+            with mock.patch.dict(os.environ, {}, clear=True):
+                self.assertTrue(envvars.load_dotenv(root))
+                self.assertEqual(os.environ["ASPOSE_CAD_LICENSE_PATH"], "C:\\lic\\a.lic")
+                self.assertEqual(os.environ["DWG_ASSUMED_UNIT"], "m")
+
+    def test_comments_blanks_and_malformed_lines_are_skipped(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root, "# a comment\n\nNOT_A_PAIR\nDWG_ASSUMED_UNIT=cm\n")
+            with mock.patch.dict(os.environ, {}, clear=True):
+                envvars.load_dotenv(root)
+                self.assertEqual(os.environ["DWG_ASSUMED_UNIT"], "cm")
+                self.assertNotIn("NOT_A_PAIR", os.environ)
+
+    def test_quotes_are_stripped(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root, 'DWG_ASSUMED_UNIT="m"\n')
+            with mock.patch.dict(os.environ, {}, clear=True):
+                envvars.load_dotenv(root)
+                self.assertEqual(os.environ["DWG_ASSUMED_UNIT"], "m")
+
+    def test_override_can_be_turned_off(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root, "DWG_ASSUMED_UNIT=cm\n")
+            env = {"DWG_ASSUMED_UNIT": "m", "DWG_DOTENV_OVERRIDE": "0"}
+            with mock.patch.dict(os.environ, env, clear=True):
+                envvars.load_dotenv(root)
+                self.assertEqual(os.environ["DWG_ASSUMED_UNIT"], "m")
+
+    def test_missing_file_is_not_an_error(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(envvars.load_dotenv(Path(tmp)))
+
+    def test_cli_entry_points_load_it(self) -> None:
+        """The regression this guards: a CLI that does not read .env is not the same
+        pipeline as the API, and the difference is invisible in its output."""
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        for name in ("run_flow.py", "process_dwg.py"):
+            text = (root / name).read_text(encoding="utf-8")
+            with self.subTest(entry_point=name):
+                self.assertIn("load_dotenv", text)
+
+
+class TestUnlicensedParseIsAnnounced(unittest.TestCase):
+    def test_missing_license_path_warns(self) -> None:
+        """Evaluation mode does not fail, it silently returns part of the drawing."""
+        import dwg.parser as parser_module
+        from dxf.parser import DXFParseResult
+        from pathlib import Path
+
+        result = DXFParseResult(source_path=Path("x.dwg"))
+        with mock.patch.dict(os.environ, {}, clear=True):
+            parser_module._LICENSE_APPLIED = False
+            parser_module._apply_license_if_configured(mock.MagicMock(), result)
+
+        self.assertTrue(any("evaluation mode" in w for w in result.warnings))
+        self.assertTrue(any("truncates" in w for w in result.warnings))
+
+
 if __name__ == "__main__":
     unittest.main()

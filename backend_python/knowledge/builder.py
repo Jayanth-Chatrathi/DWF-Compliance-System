@@ -17,6 +17,23 @@ from .models import (
 LOGGER = logging.getLogger(__name__)
 
 
+def _page_entity_count(page_raw: Dict[str, Any]) -> int:
+    """Number of entities on one page of page_semantic.json.
+
+    The producer writes the page's entities as an "entity_ids" list plus an
+    "entity_counts" per-type mapping. Older/other page shapes carrying an
+    "entities" list are still honoured so this doesn't regress them to 0.
+    """
+    for key in ("entity_ids", "entities"):
+        value = page_raw.get(key)
+        if isinstance(value, list):
+            return len(value)
+    counts = page_raw.get("entity_counts")
+    if isinstance(counts, dict):
+        return sum(int(v) for v in counts.values() if isinstance(v, (int, float)))
+    return 0
+
+
 def build_knowledge_model(
     spatial_model_path: Path,
     page_semantic_path: Path,
@@ -148,7 +165,10 @@ def build_knowledge_model(
                 rooms=sorted(page_rooms, key=lambda r: r.id),
                 provenance={
                     "source_page": page_id,
-                    "page_entity_count": len(page_raw.get("entities", [])),
+                    # page_semantic.json records a page's entities as "entity_ids"
+                    # (see process_dwg._write_page_semantic); there is no "entities"
+                    # key, so reading one reported every page as holding 0 entities.
+                    "page_entity_count": _page_entity_count(page_raw),
                 },
                 confidence=page_confidence,
                 evidence=["phase15b_page_segmentation", "phase15c_normalized_semantic"],
