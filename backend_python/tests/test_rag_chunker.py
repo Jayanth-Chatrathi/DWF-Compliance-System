@@ -211,7 +211,8 @@ class TestCadModelChunks(unittest.TestCase):
                 "total_entities": 4, "document_count": 1, "global_type_counts": {}, "warning_count": 0,
                 "documents": [{
                     "source_file": "input.dwg", "entity_count": 4, "type_counts": {},
-                    "layer_names": list(self.LAYERS), "text_labels": ["SHOP-01", "AREA=50.91SQ.M"],
+                    "layer_names": list(self.LAYERS),
+                    "text_labels": {"SHOP-01": 2, "AREA=50.91SQ.M": 1},
                 }],
             }), encoding="utf-8")
         return JobChunker("job1", job_dir)
@@ -225,6 +226,26 @@ class TestCadModelChunks(unittest.TestCase):
         self.assertEqual([c.text for c in legacy], [c.text for c in digest])
         self.assertEqual([c.metadata for c in legacy], [c.metadata for c in digest])
 
+    def test_legacy_list_format_digest_degrades_to_count_one_without_crashing(self) -> None:
+        """Digests written before counts existed store a bare deduplicated list. Counts aren't
+        recoverable from that, but ingestion must not break on an old job's digest."""
+        with tempfile.TemporaryDirectory() as tmp:
+            job_dir = Path(tmp)
+            (job_dir / "cad_model_summary.json").write_text(json.dumps({
+                "total_entities": 4, "document_count": 1, "global_type_counts": {}, "warning_count": 0,
+                "documents": [{
+                    "source_file": "input.dwg", "entity_count": 4, "type_counts": {},
+                    "layer_names": list(self.LAYERS),
+                    "text_labels": ["SHOP-01", "AREA=50.91SQ.M"],
+                }],
+            }), encoding="utf-8")
+
+            chunks = JobChunker("job1", job_dir)._chunk_cad_model()
+
+        labels = next(c for c in chunks if c.metadata["chunk_type"] == "text_labels")
+        self.assertIn("'SHOP-01'", labels.text)
+        self.assertIn("Total 2 distinct label string(s), 2 occurrence(s)", labels.text)
+
     def test_digest_is_preferred_over_the_multi_gigabyte_file(self) -> None:
         """Both present: the digest must win, or the saving never materialises."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -237,12 +258,15 @@ class TestCadModelChunks(unittest.TestCase):
         self.assertEqual(len(chunks), 2)
         self.assertIn("SHOP-01", chunks[1].text)
 
-    def test_labels_are_deduplicated_and_blanks_dropped(self) -> None:
+    def test_labels_are_counted_not_deduplicated_and_blanks_are_dropped(self) -> None:
+        """SHOP-01 appears twice in LABELS (repeated across views) - the count must survive,
+        not collapse to one occurrence the way a plain dedup would."""
         with tempfile.TemporaryDirectory() as tmp:
             chunks = self._job(tmp, full=True)._chunk_cad_model()
 
         labels = next(c for c in chunks if c.metadata["chunk_type"] == "text_labels")
-        self.assertIn("Total 2 unique label(s)", labels.text)
+        self.assertIn("'SHOP-01' x2", labels.text)
+        self.assertIn("Total 2 distinct label string(s), 3 occurrence(s)", labels.text)
 
     def test_layer_names_are_chunked(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -359,6 +383,112 @@ class TestDesignChunks(unittest.TestCase):
         self.assertIn("area not labelled (1 unit(s))", chunks[0].text)
         self.assertIn("area not labelled", chunks[1].text)
         self.assertNotIn("0.00 m²", chunks[0].text)
+
+
+class TestRulesChunks(unittest.TestCase):
+    """compliance/rules.json is the flow's parsed certificate - the only source of the actual
+    prose conditions, the mezzanine carve-out, and the certificate's own plot identity. It lives
+    under job_dir/compliance/, not job_dir directly (api/routes.py only copies
+    compliance_report.json/.pdf up to the job dir - see wiki/pipeline.md)."""
+
+    RULES = {
+        "plot": {
+            "plot_no": "9903", "owner": "Fatima Abdulrahman Abdullah Al Hajri",
+            "zone": "Muzeira'a / Al Rahmaniya", "area_sqm": 645.0, "survey_no": "86/7971",
+        },
+        "permitted_use": ["commercial", "office", "residential"],
+        "permitted_use_text": "تجاري / مكاتب / سكني",
+        "permitted_floors": ["ground", "mezzanine", "first"],
+        "height_code": "G+M+1",
+        "setback_side_m": 3.0,
+        "setback_rear_m": 3.0,
+        "setback_front_note": "",
+        "parking_mandatory": False,
+        "parking_note": "parking not mandatory without studios",
+        "mezzanine_residential_allowed": False,
+        "mezzanine_uses": ["Commercial and office use (residential not allowed)"],
+        "conditions": [
+            "Ensure window height of the ground floor and first floor matches the adjacent "
+            "building in height, color, and architectural style",
+        ],
+    }
+
+    def _job(self, tmp, rules=None):
+        job_dir = Path(tmp)
+        compliance_dir = job_dir / "compliance"
+        compliance_dir.mkdir()
+        (compliance_dir / "rules.json").write_text(
+            json.dumps(rules if rules is not None else self.RULES), encoding="utf-8"
+        )
+        return JobChunker("job1", job_dir)
+
+    def test_no_compliance_subdir_yields_no_chunks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(JobChunker("job1", Path(tmp))._chunk_rules(), [])
+
+    def test_rules_json_at_top_level_is_not_read(self) -> None:
+        """Must read job_dir/compliance/rules.json, not job_dir/rules.json."""
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "rules.json").write_text(json.dumps(self.RULES), encoding="utf-8")
+
+            self.assertEqual(JobChunker("job1", Path(tmp))._chunk_rules(), [])
+
+    def test_certificate_plot_identity_is_chunked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = self._job(tmp)._chunk_rules()
+
+        plot_chunk = next(c for c in chunks if c.metadata["chunk_type"] == "certificate_plot")
+        self.assertIn("plot number 9903", plot_chunk.text)
+        self.assertIn("owner Fatima Abdulrahman Abdullah Al Hajri", plot_chunk.text)
+        self.assertIn("area 645 m²", plot_chunk.text)
+
+    def test_mezzanine_residential_ban_is_explicit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = self._job(tmp)._chunk_rules()
+
+        mezz = next(c for c in chunks if "mezzanine" in c.text.lower() and "residential" in c.text.lower())
+        self.assertIn("NOT permitted", mezz.text)
+
+    def test_missing_front_setback_is_stated_as_absent_not_silently_dropped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = self._job(tmp)._chunk_rules()
+
+        setback = next(c for c in chunks if "Setback requirements" in c.text)
+        self.assertIn("No front setback", setback.text)
+        self.assertNotIn("front setback 3", setback.text)
+
+    def test_front_setback_note_is_quoted_when_present_instead_of_a_number(self) -> None:
+        rules = dict(self.RULES, setback_front_note="برج جمالي أو مظلات وفق الكتيب المعتمد")
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = self._job(tmp, rules)._chunk_rules()
+
+        setback = next(c for c in chunks if "Setback requirements" in c.text)
+        self.assertIn("No numeric front setback is printed", setback.text)
+        self.assertIn("برج جمالي", setback.text)
+
+    def test_each_condition_gets_its_own_chunk(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = self._job(tmp)._chunk_rules()
+
+        condition_chunks = [c for c in chunks if c.metadata["chunk_type"] == "certificate_condition"]
+        self.assertEqual(len(condition_chunks), 1)
+        self.assertIn("window height of the ground floor and first floor", condition_chunks[0].text)
+
+    def test_conditions_summary_states_absence_is_conclusive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = self._job(tmp)._chunk_rules()
+
+        summary = next(c for c in chunks if c.metadata["chunk_type"] == "certificate_conditions_summary")
+        self.assertIn("must not be assumed or inferred", summary.text)
+        self.assertIn("window height", summary.text)
+
+    def test_parking_waiver_note_is_chunked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = self._job(tmp)._chunk_rules()
+
+        parking = next(c for c in chunks if "Parking requirement" in c.text)
+        self.assertIn("not unconditionally mandatory", parking.text)
+        self.assertIn("not mandatory without studios", parking.text)
 
 
 class TestComplianceSummaryChunk(unittest.TestCase):
