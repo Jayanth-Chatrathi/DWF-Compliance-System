@@ -18,19 +18,7 @@ _RETURN_PROPERTIES = ["text", "chunk_type", "page_id", "entity_id", "rule_id", "
 # with the cross-page total can lose out even for clearly aggregate questions like
 # "how many rooms in total". Always including these keeps aggregate answers correct
 # regardless of how hybrid search ranks them.
-#
-# "compliance" and the certificate-derived types are included too, and for the same top-k-
-# starvation reason rather than because they're summaries: a job has only ~8 compliance rule
-# chunks and a couple dozen certificate/condition chunks total, so the cost of always sending
-# them is small, but leaving them to compete in the top-k against however many room/unit/label
-# chunks a page has meant a general rule (e.g. R-PLOT-USE, "residential permitted") could win a
-# slot while the specific carve-out that narrows it (R-PLOT-MEZZ-USE, "...except the mezzanine")
-# lost out - answering the general case as if it were the whole truth.
-_ALWAYS_INCLUDE_CHUNK_TYPES = (
-    "project", "page", "spatial_summary", "compliance_summary", "design_summary",
-    "compliance", "certificate_plot", "certificate_rule", "certificate_condition",
-    "certificate_conditions_summary",
-)
+_ALWAYS_INCLUDE_CHUNK_TYPES = ("project", "page", "spatial_summary", "compliance_summary", "design_summary")
 
 
 class HybridRetriever:

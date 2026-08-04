@@ -19,7 +19,6 @@ import logging
 import os
 import sys
 import time
-from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -134,12 +133,9 @@ def _cad_document_digest(document: Dict[str, Any]) -> Dict[str, Any]:
         "entity_count": document.get("entity_count", 0),
         "type_counts": dict(document.get("type_counts") or {}),
         "layer_names": list((document.get("layer_table") or {}).keys()),
-        # label -> occurrence count, not a deduplicated list: a drawing repeats the same label
-        # once per view it's depicted on (e.g. a lift shown on 3 floor plans), and "how many X
-        # labels are there" is unanswerable once that repetition is collapsed away. Sorted by
-        # frequency so the chunker's raw-text fallback path (which reads this same key) and the
-        # digest agree on ordering.
-        "text_labels": dict(Counter(texts).most_common()),
+        # Deduplicated in insertion order: a drawing repeats the same label across views, and
+        # the chunker deduplicates anyway.
+        "text_labels": list(dict.fromkeys(texts)),
     }
 
 
