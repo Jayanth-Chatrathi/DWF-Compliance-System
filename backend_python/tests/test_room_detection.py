@@ -115,5 +115,41 @@ class TestDetectRooms(unittest.TestCase):
         self.assertEqual(polygons, {})
 
 
+class TestWallCavitiesAreNotRooms(unittest.TestCase):
+    """A wall is two parallel lines, so the gap between them polygonizes as a valid face.
+
+    68 of the sample drawing's 102 detected "rooms" were these: 0.021-0.086 m2 and 63-86 mm
+    across, i.e. narrower than the walls drawing them.
+    """
+
+    @staticmethod
+    def _rect(prefix: str, x0: float, y0: float, x1: float, y1: float):
+        pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        return [
+            _edge(f"{prefix}e{i}", f"{prefix}w{i}", f"{prefix}n{i}", f"{prefix}n{(i + 1) % 4}",
+                  list(pts[i]), list(pts[(i + 1) % 4]))
+            for i in range(4)
+        ]
+
+    def test_wall_cavity_is_rejected_and_reported(self) -> None:
+        # 4000 x 100 mm: a wall cavity. Area is a respectable 0.4 m2, so only width rejects it.
+        stats: dict = {}
+        rooms, _ = detect_rooms({"edges": self._rect("c", 0, 0, 4000, 100)}, stats=stats)
+
+        self.assertEqual(rooms, [])
+        self.assertEqual(stats["faces_total"], 1)
+        self.assertEqual(stats["faces_rejected_too_narrow"], 1)
+
+    def test_real_room_alongside_a_cavity_survives(self) -> None:
+        stats: dict = {}
+        edges = self._rect("r", 0, 0, 4000, 3000) + self._rect("c", 0, 10000, 4000, 10100)
+        rooms, _ = detect_rooms({"edges": edges}, stats=stats)
+
+        self.assertEqual(len(rooms), 1)
+        self.assertAlmostEqual(rooms[0]["area"], 12_000_000.0)
+        self.assertEqual(stats["faces_total"], 2)
+        self.assertEqual(stats["faces_rejected_too_narrow"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

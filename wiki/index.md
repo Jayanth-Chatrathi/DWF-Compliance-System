@@ -7,7 +7,28 @@ sources: []
 
 Synthesized project knowledge base for DWF-Compliance-System. Start here each session.
 
-**Latest, as of 2026-08-03: the unit schedule the chat assistant and the PDF both quote was wrong
+**Latest, as of 2026-08-04: every CLI run was parsing the drawing in Aspose.CAD's evaluation mode,
+and the cross-view label dedup that blocked half a dozen answers now works.** `.env` was read by a
+private helper inside `api/main.py`, so only the API server saw `ASPOSE_CAD_LICENSE_PATH`; evaluation
+mode does not fail, it silently returns a fraction of the drawing (**2,175 entities against 27,971**
+on the sample), and at that density no plot boundary reconciles, so `build_site_geometry` returns
+`None` and setback/coverage/encroachment all degrade to the annotation-only fallback while the run
+reports success. The loader now lives in `envvars.load_dotenv`, the CLIs call it, and an unlicensed
+parse says so. Separately, `design/depiction.py` (new) resolves label occurrences into physical
+counts by reusing the plot copies `site_geometry` already finds — one per drawn storey — so a label
+inside a plan belongs to that storey, one outside every plan is elevation/section depiction, and one
+appearing once per storey at the same offset is a single vertical element. All four of the sample's
+ground-truth counts come out exactly: **16 BATH → 13 bathrooms, 12 KITCHEN → 10 dwellings (1/3/6),
+5 LIFT → 1 lift, 5 shop labels → 4 shops.** Also fixed: `page_entity_count` (always 0 → 20,620); the
+plot number, which frequency-ranking put *last* because parcel labels are drawn once per boundary
+edge (elected neighbour 9901 over subject 9903 — now title block provisional, certificate
+authoritative, and `design.json` rewritten after reconciliation); encroachment separated from zero
+clearance (**38.39 m² outside the plot** was reported as "built hard against the boundary"); the
+layer-rule ordering (`HATCH (WALL)` → WALL, `A-DOR` and `A-Furniture` → nothing); the retriever's
+unbounded always-include fetch; and superlative answers taken from the retrieved sample. Suite
+**436 passed / 1 skipped**. See [[pipeline]] §4 and `wiki/log.md`.
+
+**As of 2026-08-03: the unit schedule the chat assistant and the PDF both quote was wrong
 in three independent ways, and all three were rules that answered where the drawing states
 nothing.** Every unit was attributed to the ground floor (storey was read as the lowest floor word
 in the owning block, and Aspose puts all model-space text in one block — so the sample's sections
@@ -21,10 +42,10 @@ mutual-nearest area pairing, and an appended `required`/`observed` clause. Verif
 sample DWG and the live chat index — seven previously wrong or refused answers are now correct
 ("the plot area is not specified in the context" → plot 9903, 645 m²), and
 `compliance_report.json` is byte-identical, since no verdict depended on these fields. Suite **286
-passed / 1 skipped**. Three related bugs found in the same pass are reported but **not** fixed:
-`page_entity_count` is always 0, `detect_openings` does no deduplication (813 doors for ten units),
-and the retriever's always-include fetch is unbounded and omits `unit`. See [[pipeline]] §4 and
-`wiki/log.md`.
+passed / 1 skipped**. Three related bugs found in the same pass were reported but not fixed at the
+time — `page_entity_count` always 0, `detect_openings` doing no deduplication (813 doors for ten
+units), and the retriever's unbounded always-include fetch omitting `unit`. All three are fixed as
+of 2026-08-04; see the banner above. See [[pipeline]] §4 and `wiki/log.md`.
 
 **Latest, as of 2026-07-29 (branch `feature/geometry-backed-compliance`): the compliance report uses
 the extraction pipeline's geometry for the first time, and the sample plot's setback rule flips from

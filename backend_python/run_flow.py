@@ -15,7 +15,15 @@ import argparse
 import logging
 import sys
 
-from flow import run_flow
+from envvars import load_dotenv
+
+# Before importing anything that reads a setting at import time. Same settings the API server
+# runs with: without this a CLI run parses unlicensed, which truncates the drawing to a fraction
+# of its entities and quietly drops the whole geometry-measured compliance path -- see
+# envvars.load_dotenv.
+load_dotenv()
+
+from flow import run_flow  # noqa: E402 - must follow load_dotenv()
 
 _STATUS_MARK = {"PASSED": "PASS", "FAILED": "FAIL", "WARNING": "WARN", "NOT_APPLICABLE": "N/A "}
 

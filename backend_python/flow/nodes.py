@@ -10,6 +10,7 @@ from typing import Any, Dict
 
 from compliance.plot_engine import evaluate_plot_compliance
 from design import read_design, read_site_geometry
+from design.depiction import apply_depiction
 from dwg.isolation import run_isolated
 from dwg.ole_rasters import extract_dwg_rasters
 from guidelines import extract_planning_rules
@@ -91,8 +92,14 @@ def measure_site_node(state: FlowState) -> Dict[str, Any]:
         return {"site": None}
 
     _write_json(Path(state["job_dir"]) / "site_geometry.json", site.to_dict())
-    LOGGER.info("measure_site: plot=%.2f m2 built-up=%.2f m2 coverage=%.1f%% clearances=%s",
-                site.plot_area_sqm, site.built_up_area_sqm, site.coverage_pct, site.clearances_m())
+    # The plot copies the geometry just reconciled are one per drawn storey, which is what turns
+    # the design's raw label tallies into physical counts (16 BATH labels -> 13 bathrooms). The
+    # design model is built before this node runs and cannot do it alone; design.json is rewritten
+    # with the result in evaluate_node.
+    apply_depiction(state["design"], site.depiction)
+    LOGGER.info("measure_site: plot=%.2f m2 built-up=%.2f m2 coverage=%.1f%% clearances=%s views=%d",
+                site.plot_area_sqm, site.built_up_area_sqm, site.coverage_pct, site.clearances_m(),
+                site.depiction.plan_view_count)
     # `warnings` stays single-writer (parse_design) so the DAG needs no channel reducer; the run
     # manifest folds this node's caveats in from the SiteGeometry itself.
     return {"site": site}
@@ -100,9 +107,18 @@ def measure_site_node(state: FlowState) -> Dict[str, Any]:
 
 def evaluate_node(state: FlowState) -> Dict[str, Any]:
     """Evaluate the design against the rules into a ComplianceReport."""
-    report = evaluate_plot_compliance(state["design"], state["rules"], site=state.get("site"))
+    design = state["design"]
+    report = evaluate_plot_compliance(design, state["rules"], site=state.get("site"))
     _write_json(Path(state["job_dir"]) / "compliance_report.json", report.to_dict())
-    LOGGER.info("evaluate: verdict=%s summary=%s", report.summary.get("verdict"), report.summary)
+    # evaluate_plot_compliance reconciles the design's provisional plot number against the
+    # certificate, which is the only authority for it. design.json was written back in
+    # parse_design_node, *before* the certificate had even been read, so without this rewrite
+    # the artifact on disk keeps the drawing's unreconciled guess -- and design.json is what
+    # the Data Viewer, /results and the RAG chunker all read. The whole report would say
+    # "plot 9903" while design.json said 9904.
+    _write_json(Path(state["job_dir"]) / "design.json", design.to_dict())
+    LOGGER.info("evaluate: verdict=%s plot=%s (%s) summary=%s", report.summary.get("verdict"),
+                design.plot_no, design.plot_no_source or "unreconciled", report.summary)
     return {"report": report}
 
 

@@ -28,7 +28,7 @@ import re
 from collections import Counter, defaultdict
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .models import DesignModel, SetbackAnnotation, Unit
+from .models import DesignModel, LevelAnnotation, SetbackAnnotation, Unit
 
 LOGGER = logging.getLogger(__name__)
 
@@ -40,7 +40,13 @@ _CONTEXT = re.compile(r"\b(PLAN|LVL|LEVEL|FLOOR|FLR)\b", re.I)
 # Which floors *exist* is read from any floor-ish text (above); which floor a given unit label
 # sits on is read from plan titles only (below). See _plan_floors_in for why they differ.
 _PLAN_TITLE = re.compile(r"\bPLAN\b", re.I)
-_HEIGHT_CODE = re.compile(r"G\s*\+\s*M\s*\+\s*(\d+)", re.I)
+# A height code as the sheet prints it, with the mezzanine optional. Matching only `G+M+n` read
+# one of the sample's two and missed the other: the title block prints "PROPOSED :- (G+1)
+# BUILDING" while the section prints "PROPOSED:- G + M + 1". They disagree about whether the
+# building has a mezzanine - the drawing contradicts itself, and the one the old pattern could
+# not see is the wrong one. Every match is collected so the disagreement is reportable instead of
+# being resolved by which text happened to come first.
+_HEIGHT_CODE = re.compile(r"\bG\s*\+\s*(M\s*\+\s*)?(\d+)", re.I)
 _AREA = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*SQ", re.I)
 _NUMERIC = re.compile(r"^[0-9]{1,4}(?:\.[0-9]+)?$")
 _TENANCY = re.compile(
@@ -49,6 +55,37 @@ _TENANCY = re.compile(
     re.I,
 )
 _RESID_ROOM = re.compile(r"\b(BED\s*ROOM|BEDROOM|MAJLIS|KITCHEN|LIVING|DINING)\b", re.I)
+
+# Opening of the warning raised for units this module cannot attribute to a storey from text.
+# `design/depiction.py` rewrites it once the plan views have placed them, so the constant is
+# shared rather than the string being matched twice and left to drift.
+UNPLACED_WARNING_PREFIX = "No single floor-plan title identifies the storey of: "
+
+# Likewise for the mezzanine caveat below: true of text analysis, but not once the storey plans
+# have been resolved and compliance/plot_engine._mezzanine has read what is drawn on them.
+MEZZANINE_UNLABELLED_WARNING = (
+    "Mezzanine use is not explicitly labelled; verify it is non-residential per the planning conditions."
+)
+
+# Rooms that indicate a *dwelling*, counted so the absence of FLAT-nn labels stops reading as the
+# absence of homes. A kitchen is the conventional one-per-dwelling marker; the rest corroborate.
+_DWELLING_ROOMS = ("KITCHEN", "BEDROOM", "MAJLIS", "LIVING", "DINING", "HALL")
+
+# A levels datum as the sheet writes it: "LVL(+)14.40M", "+ 14.40 M PL", "FFL(+)7.65M",
+# "RCC(+)11.35M", "+ 14.10M SSL". The leading "+" is required - it is what marks a datum, and
+# without it "FOOTPATH(2.95M)", "PARKING(5.40M)" and "COMMERCIAL PATH 3M WDE" all read as levels.
+# The prefix/suffix says what the level *is*, which is the whole difficulty in "how tall is the
+# building": the topmost finished floor (FFL +11.45) is not the height, the apex (PL +14.40) is.
+_LEVEL = re.compile(
+    r"(LVL|FFL|SSL|RCC|PL)?\s*\(?\+\)?\s*([0-9]+(?:\.[0-9]+)?)\s*M\b\s*(FFL|SSL|PL)?", re.I
+)
+_LEVEL_KIND = {
+    "FFL": "finished floor level",
+    "SSL": "structural slab level",
+    "PL": "parapet/apex level",
+    "RCC": "concrete slab level",
+    "LVL": "level",
+}
 
 _FLOOR_PATTERNS = [
     ("basement", re.compile(r"\bBASE?MENT\b", re.I)),
@@ -138,6 +175,15 @@ def _modal(values: List[float]) -> Optional[float]:
     return min(v for v, c in counts.items() if c == top)
 
 
+def _modal_number(texts: Sequence[str], pattern: str) -> Optional[float]:
+    """Most common number matched by `pattern` across `texts`; None if nothing matches.
+
+    Order-free by construction, which is the point: see the misc-facts block in
+    `build_design_model` for what taking the first match instead cost.
+    """
+    return _modal([float(m.group(1)) for t in texts if (m := re.search(pattern, t, re.I))])
+
+
 def _nearest(px: float, py: float, points: List[Tuple[float, float, object]]) -> Optional[object]:
     best, best_d = None, None
     for x, y, payload in points:
@@ -195,28 +241,70 @@ def build_design_model(texts: Sequence[Annotation], source_drawing: str) -> Desi
         by_block[block].append((txt, x, y))
     all_texts = [t for t, _, _, _ in texts]
 
-    # ---- plot number: prefer tokens explicitly labelled "PLOT", else most frequent bare token ----
-    # A site plan labels the *neighbouring* plots too, as bare numbers next to their boundaries,
-    # and there are usually more of those than of the subject plot's own callouts. Ranking any
-    # 4-digit token by raw frequency therefore elects a neighbour. An explicit "PLOT 9903"
-    # callout is a far stronger signal, so labelled tokens outrank bare ones outright.
-    labelled_counts: Dict[str, int] = defaultdict(int)
+    # ---- plot number ----
+    # A site plan prints two kinds of 4-digit plot token, and they answer different questions:
+    #
+    #   "---PLOT 9901 ---"   a *survey parcel label*, drawn once per boundary edge that parcel
+    #                        touches. The subject plot carries one of these too, so this set is
+    #                        the neighbourhood -- and its frequencies record only how much
+    #                        boundary each parcel shares, nothing about which plot is the subject.
+    #   "PLOT 9904" / "9904" the *title block*: the drawing's own claim about what it governs.
+    #
+    # Ranking every token by raw frequency conflated the two and elected the parcel with the most
+    # boundary. On the sample that is 9901 (8 edge labels) while the subject 9903 is labelled once
+    # -- frequency was actively anti-correlated with the answer, and it put the right plot last.
+    #
+    # So frequency no longer elects anything. The title block is the drawing's self-identification
+    # and is used as the provisional value; the parcel labels are kept whole as candidates so the
+    # certificate (the only authority -- see compliance/plot_engine) can reconcile against them.
+    parcel_counts: Dict[str, int] = defaultdict(int)
+    titled_counts: Dict[str, int] = defaultdict(int)
     bare_counts: Dict[str, int] = defaultdict(int)
     for txt in all_texts:
         is_labelled = "PLOT" in txt.upper()
         if not is_labelled and not _NUMERIC.match(txt.strip()):
             continue
+        if is_labelled:
+            # Dashes wrap a parcel label because it is drawn *along* a boundary line
+            # ("----PLOT 9901 ----"); the title block writes the number plainly.
+            bucket = parcel_counts if "--" in txt else titled_counts
+        else:
+            bucket = bare_counts
         for tok in re.findall(r"\b(\d{4})\b", txt):
-            (labelled_counts if is_labelled else bare_counts)[tok] += 1
-    plot_counts = labelled_counts or bare_counts
-    ranked = sorted(plot_counts, key=lambda k: (-plot_counts[k], k))
-    # Neighbours are labelled too, so frequency alone cannot always elect the subject plot. The
-    # certificate is the authority (plot_engine reconciles against this list), so the list is kept
-    # wide and inclusive rather than tight -- a plot that never appears here cannot be reconciled.
-    if labelled_counts:
-        ranked += [t for t in sorted(bare_counts, key=lambda k: (-bare_counts[k], k)) if t not in plot_counts]
-    model.plot_no_candidates = ranked[:10]
-    model.plot_no = ranked[0] if ranked else ""
+            bucket[tok] += 1
+
+    def _ranked(counts: Dict[str, int]) -> List[str]:
+        return sorted(counts, key=lambda k: (-counts[k], k))
+
+    model.plot_no_parcel_labels = sorted(parcel_counts)
+    # An explicit but undashed "PLOT 9904" is the drawing stating its own subject; a bare
+    # repeated number is the same claim with the word omitted, so it is the weaker fallback.
+    ranked_titled, ranked_bare = _ranked(titled_counts), _ranked(bare_counts)
+    self_identified = ranked_titled or ranked_bare
+    model.plot_no_title_block = self_identified[0] if self_identified else ""
+
+    # Candidates: the drawing's self-identification first, then every parcel on the survey.
+    # Kept wide and inclusive rather than tight -- a plot that never appears here cannot be
+    # reconciled against the certificate at all.
+    candidates: List[str] = []
+    for tok in ranked_titled + ranked_bare + sorted(parcel_counts):
+        if tok not in candidates:
+            candidates.append(tok)
+    model.plot_no_candidates = candidates[:10]
+    if model.plot_no_title_block:
+        model.plot_no = model.plot_no_title_block
+        model.plot_no_source = "title_block"
+    elif candidates:
+        model.plot_no = candidates[0]
+        model.plot_no_source = "parcel_label"
+    if model.plot_no and len(candidates) > 1:
+        surveyed = ", ".join(model.plot_no_parcel_labels) or "none"
+        model.warnings.append(
+            f"Plot number is not established by the drawing alone: the drawing identifies itself "
+            f"as {model.plot_no_title_block or '(no title-block number)'}, while the survey labels "
+            f"parcels {surveyed}. The subject plot is whichever the municipal certificate names; "
+            f"treat {model.plot_no} as provisional until reconciled."
+        )
 
     # ---- floors present + height code ----
     floors = set()
@@ -225,10 +313,21 @@ def build_design_model(texts: Sequence[Annotation], source_drawing: str) -> Desi
     model.floors_present = sorted(floors, key=lambda f: _FLOOR_RANK.get(f, 50))
     model.occupiable_floors = [f for f in model.floors_present if f != "roof"]
     model.height_code = _height_code(model.occupiable_floors)
+    annotated: List[str] = []
     for txt in all_texts:
-        if m := _HEIGHT_CODE.search(txt):
-            model.height_code_annotated = f"G+M+{m.group(1)}"
-            break
+        for m in _HEIGHT_CODE.finditer(txt):
+            code = f"G+M+{m.group(2)}" if m.group(1) else f"G+{m.group(2)}"
+            if code not in annotated:
+                annotated.append(code)
+    model.height_codes_annotated = annotated
+    model.height_code_annotated = annotated[0] if annotated else ""
+    if len(annotated) > 1:
+        model.warnings.append(
+            "The drawing prints more than one height code (" + ", ".join(annotated) + "). They "
+            "disagree about the storeys built, so at least one sheet is wrong; the floor plans "
+            f"themselves draw {', '.join(model.occupiable_floors) or 'no occupiable floor'}. "
+            "Resolve against the certificate before relying on either."
+        )
 
     # ---- units & areas (area paired by mutual nearest; floor from the block's plan title) ----
     raw_units: List[Unit] = []
@@ -291,6 +390,53 @@ def build_design_model(texts: Sequence[Annotation], source_drawing: str) -> Desi
     model.uses_present = sorted(uses)
     model.studios_present = "studio" in uses
 
+    # ---- dwelling evidence: rooms that mean homes, even where no unit is labelled ----
+    # A drawing can lay out flats room by room without ever writing FLAT-01, and this one does:
+    # its first floor carries BEDROOM/KITCHEN/HALL and not a single tenancy label. Reporting only
+    # `units` then says the building has no homes in it, which is the opposite of what it draws.
+    room_counts: Dict[str, int] = {}
+    for txt in all_texts:
+        token = txt.strip().upper()
+        for room in _DWELLING_ROOMS:
+            if token == room or token.startswith(room + "-"):
+                room_counts[room] = room_counts.get(room, 0) + 1
+                break
+    model.dwelling_room_counts = dict(sorted(room_counts.items()))
+    labelled_homes = [u for u in model.units if u.kind in ("residential", "studio")]
+    # Not "no labelled homes at all": the sample labels exactly one (STUDIO) and leaves ten flats
+    # unlabelled, so requiring zero would suppress the warning on the very drawing that needs it.
+    # More kitchens than labelled dwellings is the signal that homes are going unrecorded.
+    if room_counts.get("KITCHEN", 0) > len(labelled_homes):
+        model.warnings.append(
+            f"The drawing lays out dwellings room by room ("
+            + ", ".join(f"{k} x{v}" for k, v in model.dwelling_room_counts.items())
+            + f") but labels only {len(labelled_homes)} of them as a numbered unit, so the unit "
+            "schedule under-reports the homes in it. Do not read the schedule as the building "
+            "having none. A kitchen is one per dwelling, so the kitchen count is the best "
+            "available estimate - but it counts label occurrences across every view, so it is an "
+            "upper bound, not the dwelling count."
+        )
+
+    # ---- levels & overall height ----
+    levels: List[LevelAnnotation] = []
+    seen_levels: set = set()
+    for txt in all_texts:
+        for m in _LEVEL.finditer(txt):
+            marker = (m.group(1) or m.group(3) or "").upper()
+            value = round(float(m.group(2)), 3)
+            key = (value, marker)
+            if key in seen_levels:
+                continue
+            seen_levels.add(key)
+            levels.append(LevelAnnotation(
+                value_m=value, marker=marker, kind=_LEVEL_KIND.get(marker, "level"), text=txt.strip()
+            ))
+    model.levels = sorted(levels, key=lambda l: (l.value_m, l.marker))
+    if levels:
+        model.building_height_m = max(l.value_m for l in levels)
+        floor_levels = [l.value_m for l in levels if l.marker == "FFL"]
+        model.top_floor_level_m = max(floor_levels) if floor_levels else None
+
     # ---- setbacks: representative (modal) as-drawn value from SETBACK callouts ----
     setbacks: List[SetbackAnnotation] = []
     for block, entries in by_block.items():
@@ -309,13 +455,20 @@ def build_design_model(texts: Sequence[Annotation], source_drawing: str) -> Desi
     model.annotated_setback_m = _modal(plausible)
 
     # ---- misc facts ----
+    # Road and corridor widths are taken as the *modal* label, the same way the setback is, and
+    # for the same reason: a site plan labels each boundary it draws, so a corner plot carries one
+    # label per abutting road. The sample draws "----ROAD 30.00----" six times, "----ROAD
+    # 24.00----" once and "----ROAD 18.00----" once. Taking the first match made the answer depend
+    # on the order Aspose happened to yield annotations in -- which is not stable across a
+    # licensed and an unlicensed parse: the same drawing read 30 m one way and 24 m the other,
+    # and only 30 agrees with the certificate. Modal is order-free and picks the boundary the
+    # plot most abuts. `built_up_pct` stays first-match: it comes from the fee/area table, where
+    # it is printed once, and there is nothing to take a mode over.
+    model.road_width_m = _modal_number(all_texts, r"ROAD\D*([0-9]+(?:\.[0-9]+)?)")
+    model.commercial_corridor_width_m = _modal_number(
+        all_texts, r"COMMERCIAL\s*(?:PATH|CORRIDOR|PASSAGE)\D*([0-9]+(?:\.[0-9]+)?)"
+    )
     for txt in all_texts:
-        if model.road_width_m is None and (m := re.search(r"ROAD\D*([0-9]+(?:\.[0-9]+)?)", txt, re.I)):
-            model.road_width_m = float(m.group(1))
-        if model.commercial_corridor_width_m is None and (
-            m := re.search(r"COMMERCIAL\s*(?:PATH|CORRIDOR|PASSAGE)\D*([0-9]+(?:\.[0-9]+)?)", txt, re.I)
-        ):
-            model.commercial_corridor_width_m = float(m.group(1))
         if model.built_up_pct is None and (m := re.search(r"BUILT[\s\-]*UP.*?([0-9]+(?:\.[0-9]+)?)\s*%", txt, re.I)):
             model.built_up_pct = float(m.group(1))
         if "PARKING" in txt.upper() and txt not in model.parking_annotations:
@@ -332,7 +485,7 @@ def build_design_model(texts: Sequence[Annotation], source_drawing: str) -> Desi
     unplaced = [u.label for u in model.units if not u.floor]
     if unplaced:
         model.warnings.append(
-            "No single floor-plan title identifies the storey of: " + ", ".join(unplaced) + ". "
+            UNPLACED_WARNING_PREFIX + ", ".join(unplaced) + ". "
             "Their floor is left unspecified rather than guessed; confirm against the plans."
         )
     if model.annotated_setback_m is None and model.setbacks:
@@ -343,6 +496,6 @@ def build_design_model(texts: Sequence[Annotation], source_drawing: str) -> Desi
     if model.built_up_pct is None:
         model.warnings.append("Built-up percentage not found in vector text; read it from the fee/area table or certificate.")
     if "mezzanine" in model.floors_present:
-        model.warnings.append("Mezzanine use is not explicitly labelled; verify it is non-residential per the planning conditions.")
+        model.warnings.append(MEZZANINE_UNLABELLED_WARNING)
 
     return model

@@ -50,6 +50,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .annotations import clean_text
+from .depiction import DepictionAnalysis, analyse_depiction, infer_view_floors, plan_view_boxes
+
 LOGGER = logging.getLogger(__name__)
 
 # Layer names that conventionally carry the site/plot boundary. Used only as a last-resort
@@ -77,6 +80,20 @@ _MIN_POLYGON_AREA_MM2 = 1_000.0
 _MM2_PER_M2 = 1_000_000.0
 _MM_PER_M = 1_000.0
 
+# Below this a point outside the plot is drafting noise on a coincident line, not an
+# encroachment. One millimetre at the pipeline's canonical scale, matching the tolerance
+# compliance/plot_engine uses to call an edge "built against the boundary".
+_ENCROACHMENT_EPSILON_MM = 1.0
+
+# Tenancy labels that name the storey they are drawn on, used to put a floor name to a plan view
+# (the floor-plan titles themselves are unplaced -- see depiction.infer_view_floors).
+_FLOOR_MARKERS = {
+    "SHOP-": "ground",
+    "MEZZANINE-": "mezzanine",
+    "FLAT-": "first",
+    "APARTMENT-": "first",
+}
+
 
 @dataclass
 class PlotEdge:
@@ -85,6 +102,18 @@ class PlotEdge:
     index: int
     length_m: float
     clearance_m: float
+    # How far the building outline pushes *past* this edge, outside the plot, and over what
+    # length of the edge it does so. `clearance_m` is a shapely distance and so can never go
+    # below zero: a building that oversails the boundary and one built exactly against it both
+    # measure 0.0 and are indistinguishable without these. They are not the same finding -- one
+    # may be permitted by a party-wall condition, the other is an encroachment on land that
+    # isn't the applicant's.
+    encroachment_m: float = 0.0
+    encroachment_width_m: float = 0.0
+
+    @property
+    def encroaches(self) -> bool:
+        return self.encroachment_m > 0.0
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -103,6 +132,10 @@ class SiteGeometry:
     built_up_area_sqm: float = 0.0                     # the part of it inside the plot
     coverage_pct: float = 0.0                          # built_up / plot
     footprint_polygon_m: List[List[float]] = field(default_factory=list)
+    # The part of the outline lying outside the plot (footprint - built_up). Non-zero means the
+    # building as drawn crosses its own boundary, which is a different and more serious finding
+    # than a short setback -- and one that a zero clearance alone cannot express.
+    encroachment_area_sqm: float = 0.0
 
     edges: List[PlotEdge] = field(default_factory=list)
 
@@ -117,6 +150,10 @@ class SiteGeometry:
     # A submission sheet draws the same plot once per view. Agreement between those views is the
     # cheapest available confidence signal, so the spread is reported rather than hidden.
     view_count: int = 0
+    # How many objects the drawing's repeated labels actually represent. The plot copies counted
+    # above are one per drawn storey, which is the partition needed to tell "16 BATH labels" from
+    # "13 bathrooms" -- see design/depiction.py.
+    depiction: DepictionAnalysis = field(default_factory=DepictionAnalysis)
     built_up_spread_sqm: Tuple[float, float] = (0.0, 0.0)
     # Edge clearances for every view, not just the greatest-extent one used for coverage. A
     # setback applies to the whole building, so the binding case is the tightest storey.
@@ -152,10 +189,16 @@ class SiteGeometry:
             return []
         return min(views, key=lambda v: (v[exempt_edges:] or v, v))
 
+    def encroaching_edges(self) -> List[PlotEdge]:
+        """Plot edges the building outline crosses, worst first."""
+        return sorted((e for e in self.edges if e.encroaches),
+                      key=lambda e: e.encroachment_m, reverse=True)
+
     def to_dict(self) -> Dict[str, Any]:
         payload = asdict(self)
         payload["edges"] = [e.to_dict() for e in self.edges]
         payload["built_up_spread_sqm"] = list(self.built_up_spread_sqm)
+        payload["depiction"] = self.depiction.to_dict()
         return payload
 
 
@@ -279,6 +322,28 @@ def build_site_geometry(
             "a plot area nor plot dimensions to reconcile it against. Verify the measured figures."
         )
 
+    # The plot copies just reconciled are one per drawn storey, which is exactly the partition a
+    # label count needs: the sheet writes BATH once per bathroom *per view*, so without knowing
+    # where the views are, every count is an upper bound. See design/depiction.py.
+    depiction = analyse_depiction(
+        _label_placements(semantic),
+        plan_view_boxes(candidate["poly"] for candidate in plot_candidates),
+    )
+    depiction.view_floors = infer_view_floors(depiction.labels, _FLOOR_MARKERS)
+
+    encroachment_area = max(0.0, (foot_poly.area - best.inside_area) / _MM2_PER_M2)
+    crossing = [e for e in edges if e.encroaches]
+    if crossing:
+        worst = max(crossing, key=lambda e: e.encroachment_m)
+        warnings.append(
+            f"The building outline as drawn extends beyond the plot boundary: "
+            f"{encroachment_area:.2f} m² of it lies outside the plot, reaching "
+            f"{worst.encroachment_m:g} m past edge {worst.index} over {worst.encroachment_width_m:g} m "
+            f"of its length. This is an encroachment, not a zero setback - a building may be "
+            f"permitted to sit against a boundary, but not to cross it. Verify the building "
+            f"outline against a stamped survey before treating either figure as measured."
+        )
+
     geometry = SiteGeometry(
         source=source,
         plot_area_sqm=round(plot_poly.area / _MM2_PER_M2, 2),
@@ -288,6 +353,7 @@ def build_site_geometry(
         built_up_area_sqm=round(best.inside_area / _MM2_PER_M2, 2),
         coverage_pct=round(100.0 * best.inside_area / plot_poly.area, 2),
         footprint_polygon_m=_to_metres(list(foot_poly.exterior.coords)[:-1]),
+        encroachment_area_sqm=round(encroachment_area, 2),
         edges=edges,
         plot_layer=best.plot["layer"],
         plot_entity_id=best.plot["id"],
@@ -296,6 +362,7 @@ def build_site_geometry(
         match_method=match_method,
         corroborated=corroborated,
         view_count=len({p.plot["id"] for p in pairings}),
+        depiction=depiction,
         built_up_spread_sqm=(round(min(insides) / _MM2_PER_M2, 2), round(max(insides) / _MM2_PER_M2, 2)),
         view_clearances_m=view_clearances,
         warnings=warnings,
@@ -426,16 +493,78 @@ def _pair_footprints(
     return pairings
 
 
+def _label_placements(semantic: Dict[str, Any]) -> List[Tuple[str, float, float]]:
+    """Every text annotation in the drawing, with the point it is placed at."""
+    placements: List[Tuple[str, float, float]] = []
+    for entity in semantic.get("entities") or []:
+        if not isinstance(entity, dict):
+            continue
+        text = clean_text(str(entity.get("text_content") or ""))
+        if not text:
+            continue
+        geometry = entity.get("geometry") or {}
+        point = geometry.get("insert") or geometry.get("base_point") or geometry.get("centroid")
+        if not isinstance(point, (list, tuple)) or len(point) < 2:
+            continue
+        try:
+            placements.append((text, float(point[0]), float(point[1])))
+        except (TypeError, ValueError):
+            continue
+    return placements
+
+
 def _measure_edges(plot_poly: Any, foot_poly: Any, linestring_cls: Any) -> List[PlotEdge]:
-    """Length and clear distance to the building outline, for each edge of a plot polygon."""
+    """Length, clear distance and any encroachment past each edge of a plot polygon.
+
+    `edge.distance(foot_poly)` is a magnitude and cannot go negative, so on its own it reports a
+    building that crosses the boundary as 0.0 -- identical to one built neatly against it. The
+    part of the outline lying outside the plot is measured separately and attributed to whichever
+    edge it escaped past, so the two cases can be told apart downstream.
+    """
     ring = list(plot_poly.exterior.coords)[:-1]
+    outside = foot_poly.difference(plot_poly)
+    # Signed area of the ring: positive is counter-clockwise, so the outward normal of a
+    # directed edge (dx, dy) is (dy, -dx). A clockwise ring flips it.
+    twice_area = sum(
+        ring[i][0] * ring[(i + 1) % len(ring)][1] - ring[(i + 1) % len(ring)][0] * ring[i][1]
+        for i in range(len(ring))
+    )
+    orientation = 1.0 if twice_area >= 0 else -1.0
+
+    outside_points: List[Tuple[float, float]] = []
+    if not outside.is_empty:
+        parts = outside.geoms if hasattr(outside, "geoms") else [outside]
+        for part in parts:
+            exterior = getattr(part, "exterior", None)
+            if exterior is not None:
+                outside_points.extend((float(x), float(y)) for x, y in exterior.coords)
+
     edges: List[PlotEdge] = []
     for i in range(len(ring)):
-        edge = linestring_cls([ring[i], ring[(i + 1) % len(ring)]])
+        ax, ay = ring[i]
+        bx, by = ring[(i + 1) % len(ring)]
+        edge = linestring_cls([(ax, ay), (bx, by)])
+        dx, dy = bx - ax, by - ay
+        length = (dx * dx + dy * dy) ** 0.5
+
+        depth = 0.0
+        along: List[float] = []
+        if length > 0:
+            nx, ny = orientation * dy / length, orientation * -dx / length
+            for px, py in outside_points:
+                # Distance outside this edge's supporting line; a point beyond a *different*
+                # edge scores <= 0 here, so each escaping region lands on the edge it crossed.
+                signed = (px - ax) * nx + (py - ay) * ny
+                if signed > _ENCROACHMENT_EPSILON_MM:
+                    depth = max(depth, signed)
+                    along.append(((px - ax) * dx + (py - ay) * dy) / length)
+
         edges.append(PlotEdge(
             index=i,
             length_m=round(edge.length / _MM_PER_M, 3),
             clearance_m=round(edge.distance(foot_poly) / _MM_PER_M, 3),
+            encroachment_m=round(depth / _MM_PER_M, 3),
+            encroachment_width_m=round((max(along) - min(along)) / _MM_PER_M, 3) if along else 0.0,
         ))
     return edges
 

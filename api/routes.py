@@ -604,7 +604,13 @@ def _run_compliance_flow(job_id: str, job_dir: Path, input_path: Path) -> None:
         # copied up for the same reason and so rag/chunker.py can read it — before this it stayed
         # in the flow's compliance/ subdirectory and was invisible to the chat assistant, which
         # then had no correct number to quote for "total buildup area" / "floor area" questions.
-        for name in ("compliance_report.json", "compliance_report.pdf", "site_geometry.json", "design.json"):
+        # rules.json (the municipal certificate itself: permitted use, permitted floors, both
+        # setbacks, the parking waiver, the mezzanine restriction, the owner and the numbered
+        # conditions verbatim) is copied up for exactly the same reason — it stayed behind here
+        # too, so every question about what the *permit* says had no source in the chat index and
+        # was answered from compliance verdicts, which carry a rule's outcome but not its text.
+        for name in ("compliance_report.json", "compliance_report.pdf", "site_geometry.json",
+                     "design.json", "rules.json"):
             src = flow_dir / name
             if src.exists():
                 shutil.copyfile(src, job_dir / name)

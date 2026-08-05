@@ -1,5 +1,52 @@
 # Wiki log
 
+## [2026-08-04] ingest | Cleared the open extraction/RAG backlog; found the CLI parses unlicensed
+
+Worked through the remaining items from the 2026-08-03 audit (`page_entity_count`, the plot-number
+heuristic, encroachment vs zero clearance, the layer-rule ordering, the retriever's unbounded
+always-include fetch, extremum answers, the spatial/CAD wall disagreement, and cross-view label
+dedup). Read `knowledge/builder.py`, `design/annotations.py`, `design/site_geometry.py`,
+`cad/layer_classifier.py`, `spatial/graph.py`, `rag/{chunker,retriever,generator}.py`,
+`compliance/plot_engine.py` and `flow/nodes.py`, and measured every claim against job `a8b4d1b8`'s
+artifacts and a full pipeline run rather than against the audit's numbers.
+
+**The largest finding was not on the list.** `.env` was read by a private `_load_dotenv` inside
+`api/main.py`, so only the API server ever saw it. Every CLI entry point therefore ran without
+`ASPOSE_CAD_LICENSE_PATH`, and Aspose.CAD in evaluation mode does not fail — it silently returns a
+fraction of the drawing. The sample DWG parses to **2,175 entities unlicensed against 27,971
+licensed**, and at that density no plot boundary reconciles, so `build_site_geometry` returns
+`None` and every geometry-measured finding (setback, coverage, encroachment, and the new view
+segmentation) quietly degrades to the annotation-only fallback while the run still reports success.
+Moved the loader to `envvars.load_dotenv`, called it from `run_flow.py` and `process_dwg.py` as well
+as the API, and made an unlicensed parse say so in `result.warnings` instead of looking like a
+sparse drawing. This was pre-existing on `main` — verified by parsing with the committed
+`dwg/parser.py`, which truncates identically.
+
+**Cross-view depiction dedup now works** (`design/depiction.py`, new). The sheet draws each storey
+over its own copy of the plot boundary, and `site_geometry` already finds those copies while
+reconciling against the certificate — so the storey plans are spatially separable for free. A label
+inside a plan belongs to that storey; a label outside every plan is elevation/section linework and
+never an extra object; a label appearing once per storey at the same offset is one vertical element.
+Against the sheet's own ground truth all four counts come out exactly: **16 BATH labels → 13
+bathrooms (2/4/7, seven on the first floor), 12 KITCHEN → 10 dwellings (1/3/6), 5 LIFT → 1 lift,
+5 shop labels → 4 shops.** The first floor carries no tenancy label at all, so its plan is named by
+elimination once the other occupiable storeys are identified from `SHOP-`/`MEZZANINE-` labels.
+
+Also: the plot number is no longer elected by frequency — parcel labels are drawn once per boundary
+edge, so counting them elected the neighbour with the most shared boundary (**9901**, 8 labels) over
+the subject (**9903**, 1), putting the right answer last. The drawing's title block (9904) is now the
+provisional value, the survey parcels are kept separately, the certificate reconciles it, and
+`evaluate_node` rewrites `design.json` afterwards — which it never did, so the report said 9903 while
+the artifact every consumer reads said otherwise. Encroachment is separated from zero clearance
+(`edge.distance()` cannot go negative, so an outline **2.075 m over the boundary across 18.5 m —
+38.39 m² outside the plot** — read as "built hard against the boundary" and was offered the
+party-wall condition as its explanation). `HATCH (WALL)` classified as WALL because rules were tried
+in dict order; `A-DOR` and `A-Furniture` (4,325 entities) matched nothing at all. `spatial/graph.py`
+now resolves wall layers through the same table as the CAD model instead of testing for `"wall"` as
+a substring.
+
+Suite **286 → 436 passed / 1 skipped**. Details in [[pipeline]] §4 and §6; [[index]] banner updated.
+
 ## [2026-08-03] lint | Physically deleted long-untracked dead directories; merge-reconciled with a concurrent cleanup
 
 Found that `backend_python/{dwfx,extractor,conversion,examples,fallback}` and the repo-root

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from shapely.geometry import LineString
 from shapely.ops import polygonize
@@ -14,8 +14,32 @@ from spatial.index import SpatialIndex
 
 ProgressCallback = Callable[[Dict[str, Any]], None]
 
+# A wall is drawn as two parallel lines, so polygonize() finds the *cavity between them* as a
+# perfectly valid bounded face - and there are far more of those than there are rooms. On the
+# sample drawing 68 of 102 detected "rooms" were these slivers: 0.021-0.086 m2, and 63-86 mm
+# across. Area alone does not separate them (a long corridor-shaped cavity has a respectable
+# area), but width does, and it is a physical rather than arbitrary test: nothing narrower than
+# the walls themselves can be a space. The drawing's own note puts external walls at "atleast
+# 20cm thick", so 250 mm sits above every cavity measured (widest 86 mm) and an order of
+# magnitude below the narrowest real face (1,434 mm) - a 17x gap, so the exact value is not
+# load-bearing. In the pipeline's canonical millimetres (see dwg/parser.py).
+_MIN_ROOM_WIDTH_MM = 250.0
 
-def detect_rooms(wall_graph: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, List[List[float]]]]:
+
+def _face_width_mm(area: float, perimeter: float) -> float:
+    """Approximate narrowest dimension of a face, as 2 x area / perimeter.
+
+    Exact for a long thin rectangle (w x L, L >> w, gives w) and degrades gracefully toward the
+    inradius for compact shapes - which is the right direction, since a compact face is never the
+    thing being rejected. Cheap enough to run on every face, unlike a true inscribed-circle solve.
+    """
+    return (2.0 * area / perimeter) if perimeter > 0 else 0.0
+
+
+def detect_rooms(
+    wall_graph: Dict[str, Any],
+    stats: Optional[Dict[str, Any]] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, List[List[float]]]]:
     """Detect room polygons via planar-face extraction over the wall graph.
 
     Previously this required every node in an entire *connected component* of
@@ -30,8 +54,15 @@ def detect_rooms(wall_graph: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict
     shapely's polygonize() instead finds every minimal bounded face formed by
     the wall segments directly, regardless of how many other walls also touch
     those junctions - a wall shared between two rooms correctly borders both.
+
+    Faces narrower than `_MIN_ROOM_WIDTH_MM` are the cavity *inside* a drawn
+    wall rather than a room, and are dropped; `stats`, if given, is filled with
+    the before/after counts so callers can report what was excluded instead of
+    the drop being invisible.
     """
     edges = wall_graph.get("edges", [])
+    if stats is not None:
+        stats.update({"faces_total": 0, "faces_rejected_too_narrow": 0})
     if not edges:
         return [], {}
 
@@ -60,8 +91,13 @@ def detect_rooms(wall_graph: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict
 
     rooms: List[Dict[str, Any]] = []
     room_polygons: Dict[str, List[List[float]]] = {}
+    rejected_too_narrow = 0
 
     for face in faces:
+        if _face_width_mm(face.area, face.length) < _MIN_ROOM_WIDTH_MM:
+            rejected_too_narrow += 1
+            continue
+
         boundary_walls, page_id, wall_confidences = _boundary_walls_for_face(face, edge_lookup)
         if not boundary_walls:
             continue
@@ -86,6 +122,10 @@ def detect_rooms(wall_graph: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict
         room_polygons[room_id] = [
             [round(float(x), 6), round(float(y), 6)] for x, y in face.exterior.coords
         ]
+
+    if stats is not None:
+        stats["faces_total"] = len(faces)
+        stats["faces_rejected_too_narrow"] = rejected_too_narrow
 
     return rooms, room_polygons
 
@@ -165,13 +205,124 @@ def _adaptive_wall_threshold(
     return max(min_threshold, min(max_threshold, median * scale_factor))
 
 
+def _opening_placements(
+    entities: Sequence[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Regroup exploded door/window linework into the symbols that were placed.
+
+    A door is drawn as a block - leaf, swing arc, jambs - and the normalizer explodes every
+    INSERT into its primitives before this stage ever sees it (no INSERT survives into
+    `page_semantic.json`). Counting those primitives counts pen strokes, not openings: on the
+    sample drawing one placed door block yields ~93 of them, which is how 34 placed doors were
+    reported as 813.
+
+    The regrouping key is the pipeline's own record of the placement each primitive came from
+    (`properties.insert_handle`, written by dwg/parser.py's block expansion), qualified by the
+    block name so two different symbols placed by one INSERT stay apart. Known limitation: for a
+    block nested inside another block, `dwg/parser.py::_expand_block_definition` propagates the
+    *outer* INSERT's handle down, so several symbols placed by one outer INSERT of the same block
+    would merge into one placement here. That does not arise on the sample (every handle maps to
+    a single door symbol spanning ~2 m), and fixing it belongs in the parser, not here.
+
+    Returns `(placements, unplaced)`. `unplaced` is linework carrying no placement provenance at
+    all - on the sample, elevation and section glazing drawn directly on the WINDOW layer rather
+    than placed as symbols. Where the drawing *does* place symbols of that kind, it is deliberately
+    not clustered into invented openings: a window drawn in an elevation is a depiction of an
+    opening, not a second opening, and turning every such cluster into one is the same category
+    error as counting primitives. The caller reports it, so the exclusion is visible rather than
+    silent.
+
+    Not every drawing uses blocks, though, and a drawing that draws its doors as plain linework
+    would otherwise report no openings at all. So the exclusion is conditional per category: if a
+    category has *no* placements anywhere in the drawing, its loose primitives are promoted to
+    one-primitive placements instead, tagged `method="primitive_fallback"`. This mirrors the
+    recall-over-silence fallback `spatial/graph.py::build_wall_graph` already applies to walls -
+    over-counting is recoverable, reporting an empty building is not.
+    """
+    grouped: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+    loose: Dict[str, List[Dict[str, Any]]] = {"door": [], "window": []}
+
+    for entity in entities:
+        category = _entity_category(entity)
+        if category not in {"door", "window"}:
+            continue
+        entity_id = str(entity.get("id") or entity.get("entity_id") or "")
+        properties = entity.get("properties") or {}
+        handle = str(properties.get("insert_handle") or "")
+        if not handle:
+            loose[category].append(entity)
+            continue
+
+        key = (category, handle, str(properties.get("expanded_from_block") or ""))
+        placement = grouped.setdefault(key, {
+            "type": category,
+            "insert_handle": handle,
+            "block": key[2],
+            "members": [],
+            "page_id": entity.get("page_id") or (entity.get("source") or {}).get("source_page"),
+        })
+        placement["members"].append((entity_id, _entity_center(entity)))
+
+    placed_categories = {key[0] for key in grouped}
+    unplaced: List[Dict[str, Any]] = []
+    for category, entities_without_placement in loose.items():
+        if category in placed_categories:
+            # The drawing does place symbols of this kind, so loose linework is depiction.
+            unplaced.extend(
+                {"entity_id": str(e.get("id") or e.get("entity_id") or ""), "type": category}
+                for e in entities_without_placement
+            )
+            continue
+        for entity in entities_without_placement:
+            entity_id = str(entity.get("id") or entity.get("entity_id") or "")
+            grouped[(category, f"primitive:{entity_id}", "")] = {
+                "type": category,
+                "insert_handle": "",
+                "block": "",
+                "method": "primitive_fallback",
+                "members": [(entity_id, _entity_center(entity))],
+                "page_id": entity.get("page_id") or (entity.get("source") or {}).get("source_page"),
+            }
+
+    placements: List[Dict[str, Any]] = []
+    for key in sorted(grouped):
+        placement = grouped[key]
+        placement.setdefault("method", "block_placement")
+        members = sorted(placement.pop("members"), key=lambda m: m[0])
+        centers = [c for _, c in members if c is not None]
+        placement["entity_ids"] = [eid for eid, _ in members]
+        placement["primitive_count"] = len(members)
+        placement["centers"] = centers
+        # The symbol's stand-in for containment ("which room is this door in?"). The medoid sits
+        # in the body of the swing rather than on the wall line, so a point-in-polygon test puts
+        # it in the room the door opens into; the first id in sort order - the obvious cheap
+        # choice - is an arbitrary jamb tick that lands on the boundary or outside it.
+        placement["entity_id"] = _medoid_entity_id(members) or (members[0][0] if members else "")
+        placements.append(placement)
+    unplaced.sort(key=lambda item: (item["type"], item["entity_id"]))
+    return placements, unplaced
+
+
+def _medoid_entity_id(members: Sequence[Tuple[str, Optional[Tuple[float, float]]]]) -> str:
+    """Id of the member whose center is closest to the group's centroid. Ties keep sort order."""
+    located = [(eid, c) for eid, c in members if c is not None]
+    if not located:
+        return ""
+    cx = sum(c[0] for _, c in located) / len(located)
+    cy = sum(c[1] for _, c in located) / len(located)
+    return min(located, key=lambda m: (m[1][0] - cx) ** 2 + (m[1][1] - cy) ** 2)[0]
+
+
 def detect_openings(
     entities: Sequence[Dict[str, Any]],
     wall_segments: Sequence[Dict[str, Any]],
     threshold: Optional[float] = None,
     progress_callback: Optional[ProgressCallback] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """For every door/window, find its nearest wall segment within `threshold`.
+    """For every *placed* door/window symbol, find its nearest wall within `threshold`.
+
+    The unit here is one opening per placed symbol, not one per primitive - see
+    `_opening_placements` for why, and for what is excluded.
 
     Candidate walls are pre-filtered through a SpatialIndex query bounded to
     `threshold` around each door/window's center, instead of the previous
@@ -189,8 +340,9 @@ def detect_openings(
     Returns `(openings, unmatched)`. Previously any door/window with no wall
     within `threshold` was silently dropped - it never appeared in any room's
     containment and left no trace of why. `unmatched` now records every such
-    entity (with its nearest distance, if any) so callers can warn instead of
-    the door just quietly vanishing from the data.
+    placement (with its nearest distance, if any) so callers can warn instead of
+    the door just quietly vanishing from the data, plus every primitive that
+    carried no placement provenance, as `reason="no_placement_provenance"`.
     """
     if threshold is None:
         threshold = _adaptive_wall_threshold(wall_segments)
@@ -210,25 +362,38 @@ def detect_openings(
             Bounds(min(start[0], end[0]), min(start[1], end[1]), max(start[0], end[0]), max(start[1], end[1])),
         )
 
-    candidates = [e for e in entities if _entity_category(e) in {"door", "window"}]
-    heartbeat = Heartbeat(total=len(candidates), callback=progress_callback, label="opening_detection")
-    for entity in candidates:
-        category = _entity_category(entity)
-        entity_id = str(entity.get("id") or entity.get("entity_id") or "")
-        center = _entity_center(entity)
-        if center is None:
+    placements, unplaced = _opening_placements(entities)
+    for item in unplaced:
+        unmatched.append({
+            "entity_id": item["entity_id"],
+            "type": item["type"],
+            "reason": "no_placement_provenance",
+        })
+
+    heartbeat = Heartbeat(total=len(placements), callback=progress_callback, label="opening_detection")
+    for placement in placements:
+        category = placement["type"]
+        entity_id = placement["entity_id"]
+        centers = placement["centers"]
+        if not centers:
             unmatched.append({"entity_id": entity_id, "type": category, "reason": "no_resolvable_position"})
             heartbeat.tick()
             continue
 
+        # The symbol as a whole sits in the wall, but its *centroid* generally does not - it lands
+        # in the middle of the swing arc, metres from anything, while the leaf and jambs lie right
+        # on the wall. So match on the closest approach of any of the symbol's own primitives,
+        # which is the same measurement the per-primitive version made, just resolved once per
+        # opening instead of once per pen stroke.
         best_wall = None
         best_distance = float("inf")
-        for key in wall_index.within_radius(center, threshold):
-            wall = wall_by_id[key]
-            d = _point_to_segment_distance(center, tuple(wall["start"]), tuple(wall["end"]))
-            if d < best_distance:
-                best_distance = d
-                best_wall = wall
+        for center in centers:
+            for key in wall_index.within_radius(center, threshold):
+                wall = wall_by_id[key]
+                d = _point_to_segment_distance(center, tuple(wall["start"]), tuple(wall["end"]))
+                if d < best_distance:
+                    best_distance = d
+                    best_wall = wall
 
         heartbeat.tick()
         if best_wall is None or best_distance > threshold:
@@ -247,7 +412,16 @@ def detect_openings(
                 "type": category,
                 "wall_id": best_wall["entity_id"],
                 "distance": round(best_distance, 6),
-                "page_id": entity.get("page_id") or entity.get("source", {}).get("source_page"),
+                "page_id": placement.get("page_id"),
+                # What this opening was actually counted from, so a reviewer can trace the
+                # number back to a placed symbol rather than to a pile of linework.
+                "placement": {
+                    "method": placement["method"],
+                    "insert_handle": placement["insert_handle"],
+                    "block": placement["block"],
+                    "primitive_count": placement["primitive_count"],
+                    "primitive_ids": placement["entity_ids"],
+                },
             }
         )
     heartbeat.finish()
@@ -262,6 +436,7 @@ def detect_spatial_containment(
     room_polygons: Dict[str, List[List[float]]],
     entities: Sequence[Dict[str, Any]],
     progress_callback: Optional[ProgressCallback] = None,
+    opening_entity_ids: Optional[Set[str]] = None,
 ) -> List[Dict[str, Any]]:
     """For every room, find which door/window/furniture/symbol entities it contains.
 
@@ -270,6 +445,12 @@ def detect_spatial_containment(
     for point-in-polygon) instead of the previous O(rooms * all_entities)
     full scan against every entity in the drawing. The exact point-in-polygon
     test still runs on that narrowed candidate set, so results are identical.
+
+    `opening_entity_ids` restricts the door/window categories to the representative
+    primitive of each *placed* symbol (see `_opening_placements`). Without it a room
+    reports one door per pen stroke of every door symbol inside it, which is the same
+    over-count `detect_openings` exists to avoid - and the two numbers then disagree in
+    the same artifact. Furniture and symbols are unaffected.
     """
     containment: List[Dict[str, Any]] = []
 
@@ -308,6 +489,9 @@ def detect_spatial_containment(
                 continue
 
             category = _entity_category(entity)
+            if category in {"door", "window"} and opening_entity_ids is not None \
+                    and entity_id not in opening_entity_ids:
+                continue
             if category == "door":
                 contained["doors"].append(entity_id)
             elif category == "window":

@@ -49,9 +49,14 @@ LAYER_CLASSIFICATION_RULES = {
         ('DOOR', 0.80),
     r'A[_-]?DOOR[_-]?(?:INT|INTR|INTERIOR|INTL)': 
         ('DOOR', 0.75),
-    r'A[_-]?SYMM[_-]?DOOR': 
+    r'A[_-]?SYMM[_-]?DOOR':
         ('DOOR', 0.70),
-    r'(?:DOOR|DOORS)': 
+    # "A-DOR"/"A-DRS" - abbreviated door layers. Every other DOOR rule requires
+    # the literal "DOOR", so these matched nothing at all. Anchored on the A-
+    # prefix and a trailing word boundary so CORRIDOR/INDOOR can't match.
+    r'\bA[_-]?D(?:OR|RS)\b':
+        ('DOOR', 0.70),
+    r'(?:DOOR|DOORS)':
         ('DOOR', 0.55),
     
     # WINDOWS
@@ -99,11 +104,18 @@ LAYER_CLASSIFICATION_RULES = {
         ('HATCH', 0.50),
     
     # SYMBOLS (furniture, equipment, etc.)
-    r'A[_-]?SYMM[_-](?:FUTN|FURN|FURNITURE)': 
+    r'A[_-]?SYMM[_-](?:FUTN|FURN|FURNITURE)':
         ('SYMBOL', 0.70),
-    r'A[_-]?SYMM': 
+    r'A[_-]?SYMM':
         ('SYMBOL', 0.65),
-    r'BLOCK': 
+    # Furniture laid out on its own layer rather than under a SYMM prefix
+    # ("A-Furniture", "FURNITURES") - the SYMM rules above require that prefix,
+    # so the drawing's single largest layer classified as nothing.
+    r'A[_-]?FURN(?:ITURE|ISHING)?S?':
+        ('SYMBOL', 0.65),
+    r'(?:FURNITURES?|FURNISHINGS?)':
+        ('SYMBOL', 0.55),
+    r'BLOCK':
         ('SYMBOL', 0.50),
 }
 
@@ -123,13 +135,32 @@ def classify_by_layer(layer_name: str) -> Tuple[Optional[str], float, str]:
     """
     if not layer_name or not isinstance(layer_name, str):
         return None, 0.0, ''
-    
-    # Try each pattern in order (more specific patterns first)
+
+    # Score every matching rule and take the best, rather than returning the
+    # first rule that happens to match. Returning the first made the result
+    # depend on the *declaration order* of the rule dict, which put the WALL
+    # family ahead of everything else: a layer named "HATCH (WALL)" matched the
+    # generic (?:WALL|WALLS|WALLLINE) rule and was classified WALL, never
+    # reaching the HATCH rules below it.
+    best: Optional[Tuple[str, float, str]] = None
+    best_key: Optional[Tuple[int, float, int]] = None
     for pattern, (entity_type, confidence) in LAYER_CLASSIFICATION_RULES.items():
-        if re.search(pattern, layer_name, re.IGNORECASE):
-            return entity_type, confidence, pattern
-    
-    return None, 0.0, ''
+        match = re.search(pattern, layer_name, re.IGNORECASE)
+        if match is None:
+            continue
+        # CAD layer names lead with the element and trail with qualifiers
+        # ("A-WALL-EXTR", "HATCH (WALL)"), so the leftmost match is the head
+        # noun and wins. Confidence breaks a positional tie (both "A-SYMM-DOOR"
+        # rules start at 0; the more specific DOOR rule scores higher), and a
+        # longer match breaks the remainder.
+        key = (match.start(), -confidence, -(match.end() - match.start()))
+        if best_key is None or key < best_key:
+            best_key = key
+            best = (entity_type, confidence, pattern)
+
+    if best is None:
+        return None, 0.0, ''
+    return best
 
 
 def get_layer_hint_evidence(layer_name: str) -> Tuple[str, float]:

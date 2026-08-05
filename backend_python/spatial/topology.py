@@ -30,7 +30,8 @@ def build_spatial_model(
     entities = _flatten_entities(payload, page_semantic_path, entity_registry_path=entity_registry_path)
 
     wall_graph = build_wall_graph(entities, progress_callback=_heartbeat_adapter("Building wall graph"))
-    rooms, room_polygons = detect_rooms(wall_graph)
+    room_stats: Dict[str, Any] = {}
+    rooms, room_polygons = detect_rooms(wall_graph, stats=room_stats)
     openings, unmatched_openings = detect_openings(
         entities,
         wall_graph.get("wall_segments", []),
@@ -41,14 +42,37 @@ def build_spatial_model(
         room_polygons,
         entities,
         progress_callback=_heartbeat_adapter("Detecting room containment"),
+        # Keep a room's door/window list on the same footing as `openings`: one entry per
+        # placed symbol, not one per primitive of it.
+        opening_entity_ids={str(o["entity_id"]) for o in openings if o.get("entity_id")},
     )
     warnings = _classification_warnings(entities, wall_graph, rooms)
-    if unmatched_openings:
-        door_count = sum(1 for o in unmatched_openings if o["type"] == "door")
-        window_count = sum(1 for o in unmatched_openings if o["type"] == "window")
-        sample_ids = ", ".join(o["entity_id"] for o in unmatched_openings[:10] if o["entity_id"])
+
+    narrow = int(room_stats.get("faces_rejected_too_narrow") or 0)
+    if narrow:
         warnings.append(
-            f"{len(unmatched_openings)} door/window entities ({door_count} door(s), "
+            f"{narrow} of {room_stats.get('faces_total', 0)} enclosed faces were narrower than a "
+            "wall and excluded as wall cavities rather than counted as rooms."
+        )
+
+    # Split by reason: "drawn but not placed as a symbol" and "placed but not near a wall" are
+    # different problems, and lumping them made the one number impossible to act on.
+    unplaced = [o for o in unmatched_openings if o.get("reason") == "no_placement_provenance"]
+    unattributed = [o for o in unmatched_openings if o.get("reason") != "no_placement_provenance"]
+    if unplaced:
+        door_count = sum(1 for o in unplaced if o["type"] == "door")
+        window_count = sum(1 for o in unplaced if o["type"] == "window")
+        warnings.append(
+            f"{len(unplaced)} door/window primitive(s) ({door_count} door(s), {window_count} "
+            "window(s)) carry no block-placement provenance - they are linework drawn directly "
+            "(elevation/section depiction), not placed openings, and are not counted as openings."
+        )
+    if unattributed:
+        door_count = sum(1 for o in unattributed if o["type"] == "door")
+        window_count = sum(1 for o in unattributed if o["type"] == "window")
+        sample_ids = ", ".join(o["entity_id"] for o in unattributed[:10] if o["entity_id"])
+        warnings.append(
+            f"{len(unattributed)} placed opening(s) ({door_count} door(s), "
             f"{window_count} window(s)) were not attributed to any wall - they will not appear "
             f"in any room's containment or door/window counts. Sample entity ids: {sample_ids}."
         )
@@ -70,8 +94,21 @@ def build_spatial_model(
             "wall_edge_count": len(wall_graph.get("edges", [])),
             "wall_network_count": len(wall_graph.get("components", [])),
             "room_count": len(rooms),
+            "enclosed_face_count": int(room_stats.get("faces_total") or 0),
+            "faces_rejected_too_narrow": narrow,
+            # One per *placed* symbol - see spatial/rooms.py::_opening_placements.
             "opening_count": len(openings),
-            "unmatched_opening_count": len(unmatched_openings),
+            "unmatched_opening_count": len(unattributed),
+            "depiction_linework_count": len(unplaced),
+            # Every symbol the drawing places, whether or not it could be tied to a wall. This is
+            # the count of openings *drawn*, and the one a reader normally means by "how many
+            # doors": wall attribution is a separate question that legitimately fails for the
+            # door-schedule legend, which is placed on the sheet rather than in a plan.
+            "placed_opening_counts": {
+                kind: sum(1 for o in openings if o["type"] == kind)
+                + sum(1 for o in unattributed if o["type"] == kind)
+                for kind in ("door", "window")
+            },
             "wall_classification_method": wall_graph.get("classification_method", "none"),
         },
         "warnings": warnings,

@@ -113,8 +113,10 @@ class TestSetbackFromGeometry(unittest.TestCase):
 
         self.assertEqual(
             evaluation.evidence["measured_clearances_m"],
-            [{"edge_length_m": 30.0, "clearance_m": 3.0}, {"edge_length_m": 21.5, "clearance_m": 0.0},
-             {"edge_length_m": 30.0, "clearance_m": 0.0}, {"edge_length_m": 21.5, "clearance_m": 1.93}],
+            [{"edge_length_m": 30.0, "clearance_m": 3.0, "encroachment_m": 0.0},
+             {"edge_length_m": 21.5, "clearance_m": 0.0, "encroachment_m": 0.0},
+             {"edge_length_m": 30.0, "clearance_m": 0.0, "encroachment_m": 0.0},
+             {"edge_length_m": 21.5, "clearance_m": 1.93, "encroachment_m": 0.0}],
         )
         # The headline figure is the genuine shortfall, not the boundary-attached edge -- see
         # TestSetbackBreachDescription for why, and for the case where 0.0 *is* the right answer.
@@ -195,6 +197,89 @@ class TestSetbackBreachDescription(unittest.TestCase):
         evaluation = _find(evaluate_plot_compliance(_design(), _rules(), site=_site()), "R-PLOT-SETBACK")
 
         self.assertIn("callouts read 3 m but the building measures 1.93 m", evaluation.evidence["recommendation"])
+
+
+class TestEncroachmentIsNotAZeroSetback(unittest.TestCase):
+    """A building that crosses its boundary and one built neatly against it both measure
+    0.0 m clear, because a clearance is a distance and cannot go negative. They are
+    different findings and the report used to give them the same words -- and offer the
+    party-wall condition as the explanation for an outline 2.075 m over the line.
+    """
+
+    def _encroaching_site(self) -> SiteGeometry:
+        # Edge 1 is crossed; edge 2 sits exactly on the boundary without crossing.
+        site = _site(clearances=(3.0, 0.0, 0.0, 1.93))
+        site.edges[1].encroachment_m = 2.075
+        site.edges[1].encroachment_width_m = 18.5
+        site.encroachment_area_sqm = 38.39
+        return site
+
+    def test_encroaching_edge_is_reported_as_an_encroachment(self) -> None:
+        evaluation = _find(
+            evaluate_plot_compliance(_design(), _rules(), site=self._encroaching_site()),
+            "R-PLOT-SETBACK",
+        )
+
+        self.assertEqual(
+            evaluation.evidence["encroaching_edges"],
+            [{"edge_index": 1, "beyond_boundary_m": 2.075, "along_edge_m": 18.5}],
+        )
+        self.assertEqual(evaluation.evidence["encroachment_area_sqm"], 38.39)
+        self.assertIn("crosses 1 plot edge", evaluation.evidence["recommendation"])
+        self.assertIn("2.075 m beyond the boundary", evaluation.evidence["recommendation"])
+
+    def test_party_wall_condition_is_not_offered_for_the_encroachment(self) -> None:
+        """Permission to build up to a boundary is not permission to build across it."""
+        evaluation = _find(
+            evaluate_plot_compliance(_design(), _rules(), site=self._encroaching_site()),
+            "R-PLOT-SETBACK",
+        )
+
+        self.assertIn("NOT explained by a party-wall/adjacency condition",
+                      evaluation.evidence["recommendation"])
+
+    def test_the_genuine_boundary_edge_keeps_its_party_wall_reading(self) -> None:
+        """Edge 2 touches without crossing, so the adjacency condition still applies to it."""
+        evaluation = _find(
+            evaluate_plot_compliance(_design(), _rules(), site=self._encroaching_site()),
+            "R-PLOT-SETBACK",
+        )
+
+        recommendation = evaluation.evidence["recommendation"]
+        self.assertIn("built hard against the boundary (0 m) without crossing it", recommendation)
+        self.assertIn(ADJACENCY_CONDITION, recommendation)
+
+    def test_the_front_projection_clause_is_cited_not_the_adjacency_one(self) -> None:
+        rules = _rules(setback_front_note="بروز جمالي أو مظلات وفق الكتيب المعتمد")
+        evaluation = _find(
+            evaluate_plot_compliance(_design(), rules, site=self._encroaching_site()),
+            "R-PLOT-SETBACK",
+        )
+
+        recommendation = evaluation.evidence["recommendation"]
+        self.assertIn("بروز جمالي أو مظلات وفق الكتيب المعتمد", recommendation)
+        self.assertIn("decorative projections and canopies rather than floor area", recommendation)
+
+    def test_an_encroachment_cannot_be_absorbed_by_the_frontage_exemption(self) -> None:
+        """The tightest edge is set aside as the presumed road frontage. A frontage
+        exemption permits a projection over the street, never occupation of a
+        neighbouring plot, so it must not turn an encroachment into a PASS."""
+        site = _site(clearances=(0.0, 3.0, 3.5, 3.2))
+        site.edges[0].encroachment_m = 1.2
+        site.edges[0].encroachment_width_m = 4.0
+        site.encroachment_area_sqm = 4.8
+
+        evaluation = _find(evaluate_plot_compliance(_design(), _rules(), site=site), "R-PLOT-SETBACK")
+
+        self.assertEqual(evaluation.status, "FAILED")
+        self.assertIn("crosses 1 plot edge", evaluation.evidence["recommendation"])
+
+    def test_a_compliant_site_reports_no_encroachment(self) -> None:
+        site = _site(clearances=(3.0, 3.1, 3.5, 3.2))
+        evaluation = _find(evaluate_plot_compliance(_design(), _rules(), site=site), "R-PLOT-SETBACK")
+
+        self.assertEqual(evaluation.status, "PASSED")
+        self.assertEqual(evaluation.evidence["encroaching_edges"], [])
 
 
 class TestSetbackUsesTheBindingView(unittest.TestCase):
@@ -309,6 +394,85 @@ class TestPlotCorroboration(unittest.TestCase):
         self.assertEqual(evaluation.status, "WARNING")
 
 
+class TestMezzanineUseRestriction(unittest.TestCase):
+    """The one condition on this certificate a drawing can outright disprove.
+
+    The plot permits residential; the mezzanine clause withholds it on that floor alone. Reading
+    unit labels, this rule could only ever answer "use not labelled" and warn -- on a drawing that
+    draws three kitchens and a studio on the mezzanine plan. The per-storey placement resolved by
+    design/depiction.py is what turns that into a finding.
+    """
+
+    def _resolved(self, **overrides) -> DesignModel:
+        """A design whose storey plans were resolved (what apply_depiction leaves behind)."""
+        return _design(view_floors={"0": "ground", "1": "mezzanine", "2": "first"}, **overrides)
+
+    @staticmethod
+    def _restricted(**overrides) -> PlanningRules:
+        """The sample's certificate: residential plot-wide, withheld on the mezzanine."""
+        return _rules(mezzanine_residential_allowed=False, **overrides)
+
+    def test_dwellings_on_the_mezzanine_fail_the_rule(self) -> None:
+        design = self._resolved(dwellings_by_floor={"ground": 1, "mezzanine": 3, "first": 6})
+        evaluation = _find(evaluate_plot_compliance(design, self._restricted()), "R-PLOT-MEZZ-USE")
+
+        self.assertEqual(evaluation.status, "FAILED")
+        self.assertEqual(evaluation.evidence["mezzanine_dwellings"], 3)
+        self.assertIn("3 dwelling(s)", evaluation.evidence["observed"])
+
+    def test_a_studio_on_the_mezzanine_fails_even_with_no_kitchen(self) -> None:
+        """A studio's kitchenette is not always labelled KITCHEN, so the unit itself has to count."""
+        design = self._resolved(
+            units=[Unit(label="STUDIO", kind="studio", floor="mezzanine", area_sqm=None)],
+        )
+        evaluation = _find(evaluate_plot_compliance(design, self._restricted()), "R-PLOT-MEZZ-USE")
+
+        self.assertEqual(evaluation.status, "FAILED")
+        self.assertEqual(evaluation.evidence["mezzanine_home_units"], ["STUDIO"])
+
+    def test_a_studio_on_another_floor_does_not_fail_it(self) -> None:
+        """Scope is the point of this rule: the plot-wide permission covers every other storey."""
+        design = self._resolved(
+            units=[Unit(label="STUDIO", kind="studio", floor="ground", area_sqm=None)],
+        )
+        evaluation = _find(evaluate_plot_compliance(design, self._restricted()), "R-PLOT-MEZZ-USE")
+
+        self.assertEqual(evaluation.status, "PASSED")
+
+    def test_a_resolved_mezzanine_with_no_dwelling_passes(self) -> None:
+        evaluation = _find(evaluate_plot_compliance(self._resolved(), self._restricted()), "R-PLOT-MEZZ-USE")
+
+        self.assertEqual(evaluation.status, "PASSED")
+        self.assertEqual(evaluation.evidence["observed"], "no dwelling drawn on the mezzanine plan")
+
+    def test_unresolved_storey_plans_still_warn(self) -> None:
+        """The fallback: no plan views means nothing can be said, and silence is not a pass."""
+        evaluation = _find(evaluate_plot_compliance(_design(), self._restricted()), "R-PLOT-MEZZ-USE")
+
+        self.assertEqual(evaluation.status, "WARNING")
+        self.assertIn("storey plans", evaluation.evidence["observed"])
+
+    def test_an_unrestricted_mezzanine_is_not_applicable(self) -> None:
+        design = self._resolved(dwellings_by_floor={"mezzanine": 3})
+        rules = _rules(mezzanine_residential_allowed=True)
+
+        self.assertEqual(_find(evaluate_plot_compliance(design, rules), "R-PLOT-MEZZ-USE").status,
+                         "NOT_APPLICABLE")
+
+    def test_no_mezzanine_floor_is_not_applicable(self) -> None:
+        design = self._resolved(floors_present=["ground", "first"])
+
+        self.assertEqual(_find(evaluate_plot_compliance(design, self._restricted()), "R-PLOT-MEZZ-USE").status,
+                         "NOT_APPLICABLE")
+
+    def test_the_breach_reaches_the_overall_verdict(self) -> None:
+        """Without geometry the report was only ever CONDITIONAL, so this was invisible."""
+        design = self._resolved(dwellings_by_floor={"mezzanine": 3})
+
+        self.assertEqual(evaluate_plot_compliance(design, self._restricted()).summary["verdict"],
+                         "NON_COMPLIANT")
+
+
 class TestReportShape(unittest.TestCase):
     def test_eight_rules_are_emitted_with_or_without_geometry(self) -> None:
         for site in (None, _site()):
@@ -343,6 +507,28 @@ class TestReportShape(unittest.TestCase):
         evaluate_plot_compliance(design, _rules(), site=_site())
 
         self.assertEqual(design.plot_no, "9903")
+
+    def test_adopting_the_certificate_records_it_as_the_source(self) -> None:
+        """Provenance separates a reconciled plot number from the drawing's guess.
+
+        The drawing cannot elect its own subject plot -- its title block and the
+        survey's parcel labels routinely disagree -- so a consumer needs to know
+        whether plot_no survived reconciliation or is still provisional.
+        """
+        design = _design(plot_no="9904", plot_no_candidates=["9904", "9903"])
+        design.plot_no_source = "title_block"
+        evaluate_plot_compliance(design, _rules(), site=_site())
+
+        self.assertEqual(design.plot_no, "9903")
+        self.assertEqual(design.plot_no_source, "certificate")
+
+    def test_uncorroborated_certificate_plot_leaves_the_drawing_value_alone(self) -> None:
+        design = _design(plot_no="9904", plot_no_candidates=["9904", "9902"])
+        design.plot_no_source = "title_block"
+        evaluate_plot_compliance(design, _rules(), site=_site())
+
+        self.assertEqual(design.plot_no, "9904")
+        self.assertEqual(design.plot_no_source, "title_block")
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from cad.layer_classifier import classify_by_layer
 from progress import Heartbeat
 from spatial.bounds import Bounds
 from spatial.index import SpatialIndex
@@ -195,19 +196,31 @@ def _segments_from_entities(
 
 
 def _is_wall(entity: Dict[str, Any]) -> bool:
+    """Is this entity wall fabric?
+
+    Layer names are resolved through the same `cad.layer_classifier` the CAD model uses,
+    rather than by testing for "wall" as a substring. A substring test cannot see that
+    "HATCH (WALL)" names hatching *of* walls, so the two models disagreed about the same
+    12 entities on the sample -- wall fabric in `building_spatial_model.json` and HATCH in
+    `cad_model.json`. One rule table, one answer.
+    """
     properties = entity.get("properties") or {}
     source = entity.get("source") or {}
-    layer = str(source.get("original_layer") or properties.get("layer") or "").lower()
+    layer = str(source.get("original_layer") or properties.get("layer") or "")
     semantic = str(properties.get("semantic_type") or properties.get("category") or "").lower()
 
     if semantic == "wall":
         return True
 
-    if "wall" in layer:
-        primitive = str(entity.get("primitive_type") or entity.get("type") or "").upper()
-        return primitive in {"LINE", "POLYLINE", "LWPOLYLINE", "ARC"}
+    if not layer:
+        return False
 
-    return False
+    primitive = str(entity.get("primitive_type") or entity.get("type") or "").upper()
+    if primitive not in {"LINE", "POLYLINE", "LWPOLYLINE", "ARC"}:
+        return False
+
+    layer_type, _confidence, _pattern = classify_by_layer(layer)
+    return layer_type == "WALL"
 
 
 class _NodeIndex:
