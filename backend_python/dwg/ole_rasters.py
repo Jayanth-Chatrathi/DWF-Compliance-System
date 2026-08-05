@@ -93,6 +93,16 @@ def _iter_ole_payloads(dwg_path: Path) -> Iterator[Tuple[str, bytes]]:
     from aspose.cad.fileformats.cad.cadobjects import CadOle2Frame
     from aspose.pycore import cast
 
+    from .parser import apply_license
+
+    # Like every other Image.load() call site, and for the same reason: this runs in its own
+    # `run_isolated` child process, where nothing else has applied the licence. An evaluation-mode
+    # read here would silently drop certificates -- a plot whose conditions certificate went
+    # missing gets no planning rules at all. See dwg/parser.apply_license.
+    licence_warning = apply_license(cad)
+    if licence_warning:
+        LOGGER.warning("ole rasters: %s", licence_warning)
+
     try:
         image = cad.Image.load(str(dwg_path))
     except Exception as exc:

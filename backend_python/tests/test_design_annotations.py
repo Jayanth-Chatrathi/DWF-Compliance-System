@@ -362,5 +362,42 @@ class TestPrintedHeightCodes(unittest.TestCase):
         self.assertFalse(any("more than one height code" in w for w in model.warnings))
 
 
+class TestAbuttingRoadWidth(unittest.TestCase):
+    """A corner plot carries one road label per boundary it abuts, and they differ.
+
+    Taking the first match made the answer depend on the order Aspose yielded annotations in,
+    which is not stable across a licensed and an unlicensed parse -- the sample read 30 m one way
+    and 24 m the other, and only 30 agrees with its certificate.
+    """
+
+    ROADS = [
+        ("----ROAD 24.00----", 0.0, 0.0, "M"),
+        ("----ROAD 18.00----", 1.0, 0.0, "M"),
+        ("----ROAD 30.00----", 2.0, 0.0, "M"),
+        ("----ROAD 30.00----", 3.0, 0.0, "M"),
+        ("----ROAD 30.00----", 4.0, 0.0, "M"),
+    ]
+
+    def test_the_modal_road_wins_regardless_of_order(self) -> None:
+        for order in (self.ROADS, list(reversed(self.ROADS))):
+            with self.subTest(first=order[0][0]):
+                self.assertEqual(build_design_model(order, "x.dwg").road_width_m, 30.0)
+
+    def test_a_single_road_label_is_still_read(self) -> None:
+        model = build_design_model([("----ROAD 18.00----", 0.0, 0.0, "M")], "x.dwg")
+
+        self.assertEqual(model.road_width_m, 18.0)
+
+    def test_no_road_label_leaves_it_unset(self) -> None:
+        self.assertIsNone(build_design_model([("SHOP-01", 0.0, 0.0, "M")], "x.dwg").road_width_m)
+
+    def test_the_commercial_corridor_is_read_the_same_way(self) -> None:
+        texts = [("----COMMERCIAL PATH 4M WED----", 0.0, 0.0, "M"),
+                 ("----COMMERCIAL PATH 3M WED----", 1.0, 0.0, "M"),
+                 ("----COMMERCIAL PATH 3M WED----", 2.0, 0.0, "M")]
+
+        self.assertEqual(build_design_model(texts, "x.dwg").commercial_corridor_width_m, 3.0)
+
+
 if __name__ == "__main__":
     unittest.main()

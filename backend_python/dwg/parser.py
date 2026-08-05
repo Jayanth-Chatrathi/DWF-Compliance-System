@@ -832,32 +832,50 @@ class AsposeDwgParser:
 _LICENSE_APPLIED = False
 
 
-def _apply_license_if_configured(cad_module: Any, result: DXFParseResult) -> None:
-    """Load an Aspose.CAD license from ASPOSE_CAD_LICENSE_PATH if set, so production runs
-    aren't limited to evaluation mode (unlicensed use is fine for development/testing - see
-    dwg/parser.py module docstring - but real deployments need a purchased license)."""
+def apply_license(cad_module: Any) -> Optional[str]:
+    """Apply the Aspose.CAD license from ASPOSE_CAD_LICENSE_PATH. Returns a warning, or None.
+
+    **Every** entry point that calls `aspose.cad.Image.load()` must call this first, and there
+    are three of them: this module, `design/dwg_reader.py` and `dwg/ole_rasters.py`. Only this
+    one used to, which meant a single job read the same DWG under two different licensing states
+    -- `process_dwg` licensed, the compliance flow's design read not -- because each runs in its
+    own `run_isolated` child process and the flag below is per-process.
+
+    That is not a cosmetic inconsistency. Evaluation mode does not fail; it changes what comes
+    back. For the geometry parser it truncates the drawing (2,175 entities instead of 27,971 on
+    the sample), which leaves too little for any plot boundary to reconcile, so
+    setback/coverage/encroachment quietly fall back to the annotation-only path while the run
+    still reports success. For the text read in `design/dwg_reader.py` the annotations themselves
+    survive intact -- the sample yields the same 2,758 either way, with identical text -- but
+    Aspose attributes them to *different owner blocks*, and block ownership is what
+    `build_design_model` groups by. Nothing downstream can distinguish either case from a drawing
+    that genuinely has little in it, so it is said out loud here and carried into the artifacts.
+    """
     global _LICENSE_APPLIED
     if _LICENSE_APPLIED:
-        return
+        return None
     license_path = os.getenv("ASPOSE_CAD_LICENSE_PATH", "").strip()
     if not license_path:
-        # Evaluation mode does not fail - it silently returns a fraction of the drawing. On the
-        # sample DWG that is 2,175 entities instead of 27,971, which is too little geometry for
-        # any plot boundary to reconcile, so setback/coverage/encroachment all quietly fall back
-        # to the annotation-only path while the run still reports success. Nothing downstream can
-        # distinguish that from a drawing that genuinely has little in it, so say it here.
-        result.warnings.append(
+        return (
             "ASPOSE_CAD_LICENSE_PATH is not set, so Aspose.CAD is parsing in evaluation mode. "
-            "Evaluation mode silently truncates the drawing to a fraction of its entities; "
-            "geometry-measured findings will be missing or wrong. Set it in .env (the CLI entry "
-            "points read .env via envvars.load_dotenv) before trusting any measurement."
+            "Evaluation mode silently truncates the drawing to a fraction of its entities and "
+            "changes which block owns an annotation; geometry-measured findings will be missing "
+            "or wrong. Set it in .env (the CLI entry points read .env via envvars.load_dotenv) "
+            "before trusting any measurement."
         )
-        return
     try:
         cad_module.License().set_license(license_path)
         _LICENSE_APPLIED = True
     except Exception as exc:  # noqa: BLE001
-        result.warnings.append(f"Failed to apply Aspose.CAD license from {license_path}: {exc}")
+        return f"Failed to apply Aspose.CAD license from {license_path}: {exc}"
+    return None
+
+
+def _apply_license_if_configured(cad_module: Any, result: DXFParseResult) -> None:
+    """`apply_license` for a caller that has a DXFParseResult to record the warning on."""
+    warning = apply_license(cad_module)
+    if warning:
+        result.warnings.append(warning)
 
 
 def release_image(image: Any) -> None:

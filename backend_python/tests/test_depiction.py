@@ -19,7 +19,8 @@ from design.depiction import (
     infer_view_floors,
     plan_view_boxes,
 )
-from design.models import DesignModel
+from design.annotations import MEZZANINE_UNLABELLED_WARNING, UNPLACED_WARNING_PREFIX
+from design.models import DesignModel, Unit
 
 
 class _Poly:
@@ -37,6 +38,11 @@ VIEWS = [GROUND, MEZZ, FIRST]
 
 def _in(view, dx, dy):
     return view[0] + dx, view[1] + dy
+
+
+def _unit(design, label):
+    """Look a unit up by label -- apply_depiction re-sorts the schedule by storey."""
+    return next(u for u in design.units if u.label == label)
 
 
 class TestPlanViewBoxes(unittest.TestCase):
@@ -254,6 +260,152 @@ class TestApplyToDesignModel(unittest.TestCase):
         apply_depiction(None, self._analysis())  # must not raise
 
 
+class TestUnitsArePlacedByTheirPlanView(unittest.TestCase):
+    """Which storey a unit is on, from the plan it is drawn in rather than from a block vote.
+
+    `build_design_model` can only read floor-plan titles out of a label's *owning block*, and a
+    sheet drawn in model space puts every storey's plan in one block -- so it either attributes
+    the whole schedule to one storey or declines for all of them, depending on how Aspose
+    apportions entities to blocks. The sample's STUDIO came out on the ground floor that way. It
+    is drawn on the mezzanine, where the permit prohibits residential.
+    """
+
+    def _analysis(self, *texts):
+        analysis = analyse_depiction(list(texts), VIEWS)
+        analysis.view_floors = infer_view_floors(
+            analysis.labels, {"SHOP-": "ground", "MEZZANINE-": "mezzanine"}
+        )
+        return analysis
+
+    def test_a_unit_is_moved_to_the_storey_it_is_drawn_on(self) -> None:
+        design = DesignModel(
+            source_drawing="input.dwg",
+            occupiable_floors=["ground", "mezzanine"],
+            units=[Unit(label="STUDIO", kind="studio", floor="ground", area_sqm=None)],
+        )
+        # As the sample draws it: MEZZANINE-01 names the view, and STUDIO sits inside it
+        # carrying no storey in its own name.
+        apply_depiction(design, self._analysis(
+            ("SHOP-01", *_in(GROUND, 10, 10)), ("MEZZANINE-01", *_in(MEZZ, 10, 10)),
+            ("STUDIO", *_in(MEZZ, 50, 50)),
+        ))
+
+        self.assertEqual(_unit(design, "STUDIO").floor, "mezzanine")
+
+    def test_a_unit_in_an_unnamed_view_is_left_alone(self) -> None:
+        """No name for the view means no answer -- placing it would be a guess."""
+        design = DesignModel(
+            source_drawing="input.dwg",
+            occupiable_floors=["ground", "mezzanine"],
+            units=[Unit(label="STUDIO", kind="studio", floor="ground", area_sqm=None)],
+        )
+        apply_depiction(design, self._analysis(
+            ("SHOP-01", *_in(GROUND, 10, 10)), ("STUDIO", *_in(MEZZ, 50, 50)),
+        ))
+
+        self.assertEqual(_unit(design, "STUDIO").floor, "ground")
+
+    def test_a_unit_with_no_floor_at_all_is_placed(self) -> None:
+        """What a licensed parse leaves behind: the block names three plans, so text declines."""
+        design = DesignModel(
+            source_drawing="input.dwg",
+            occupiable_floors=["ground", "mezzanine"],
+            units=[Unit(label="SHOP-01", kind="commercial", floor="", area_sqm=50.91)],
+        )
+        apply_depiction(design, self._analysis(("SHOP-01", *_in(GROUND, 10, 10))))
+
+        self.assertEqual(_unit(design, "SHOP-01").floor, "ground")
+
+    def test_a_unit_drawn_across_two_storeys_is_left_alone(self) -> None:
+        """Genuinely ambiguous, and a guess here decides a compliance verdict."""
+        design = DesignModel(
+            source_drawing="input.dwg",
+            occupiable_floors=["ground", "mezzanine"],
+            units=[Unit(label="STORE", kind="commercial", floor="ground", area_sqm=None)],
+        )
+        apply_depiction(design, self._analysis(
+            ("SHOP-01", *_in(GROUND, 10, 10)), ("MEZZANINE-01", *_in(MEZZ, 10, 10)),
+            ("STORE", *_in(GROUND, 40, 40)), ("STORE", *_in(MEZZ, 40, 40)),
+        ))
+
+        self.assertEqual(_unit(design, "STORE").floor, "ground")
+
+    def test_a_unit_only_drawn_in_elevation_is_left_alone(self) -> None:
+        design = DesignModel(
+            source_drawing="input.dwg",
+            occupiable_floors=["ground"],
+            units=[Unit(label="SHOP-02", kind="commercial", floor="ground", area_sqm=None)],
+        )
+        apply_depiction(design, self._analysis(
+            ("SHOP-01", *_in(GROUND, 10, 10)), ("SHOP-02", 9000.0, 9000.0),
+        ))
+
+        self.assertEqual(_unit(design, "SHOP-02").floor, "ground")
+
+    def test_a_unit_contradicting_its_own_name_is_reported(self) -> None:
+        """A MEZZANINE-nn drawn on the ground plan is a defect, not something to resolve quietly."""
+        design = DesignModel(
+            source_drawing="input.dwg",
+            occupiable_floors=["ground", "mezzanine"],
+            units=[Unit(label="MEZZANINE-09", kind="mezzanine_unit", floor="mezzanine")],
+        )
+        apply_depiction(design, self._analysis(
+            ("SHOP-01", *_in(GROUND, 10, 10)), ("MEZZANINE-09", *_in(GROUND, 50, 50)),
+        ))
+
+        self.assertEqual(_unit(design, "MEZZANINE-09").floor, "ground")
+        self.assertTrue(any("contradicts itself" in w for w in design.warnings))
+
+    def test_the_unplaced_warning_is_dropped_once_the_plans_place_them(self) -> None:
+        """An artifact carrying both the answer and 'there is no answer' is worse than neither."""
+        design = DesignModel(
+            source_drawing="input.dwg",
+            occupiable_floors=["ground"],
+            units=[Unit(label="SHOP-01", kind="commercial", floor="", area_sqm=50.91)],
+            warnings=[UNPLACED_WARNING_PREFIX + "SHOP-01. Their floor is left unspecified."],
+        )
+        apply_depiction(design, self._analysis(("SHOP-01", *_in(GROUND, 10, 10))))
+
+        self.assertEqual(design.warnings, [])
+
+    def test_the_mezzanine_caveat_is_dropped_once_the_plans_are_resolved(self) -> None:
+        """It would otherwise contradict the compliance finding built from the same figures."""
+        design = DesignModel(
+            source_drawing="input.dwg",
+            occupiable_floors=["ground", "mezzanine"],
+            warnings=[MEZZANINE_UNLABELLED_WARNING],
+        )
+        apply_depiction(design, self._analysis(("SHOP-01", *_in(GROUND, 10, 10))))
+
+        self.assertEqual(design.warnings, [])
+
+    def test_the_mezzanine_caveat_survives_when_no_view_resolved(self) -> None:
+        design = DesignModel(
+            source_drawing="input.dwg",
+            occupiable_floors=["ground", "mezzanine"],
+            warnings=[MEZZANINE_UNLABELLED_WARNING],
+        )
+        apply_depiction(design, DepictionAnalysis())
+
+        self.assertEqual(design.warnings, [MEZZANINE_UNLABELLED_WARNING])
+
+    def test_units_still_unplaced_keep_a_warning(self) -> None:
+        design = DesignModel(
+            source_drawing="input.dwg",
+            occupiable_floors=["ground"],
+            units=[Unit(label="SHOP-01", kind="commercial", floor="", area_sqm=50.91),
+                   Unit(label="STORE", kind="commercial", floor="", area_sqm=None)],
+            warnings=[UNPLACED_WARNING_PREFIX + "SHOP-01, STORE. Their floor is left unspecified."],
+        )
+        apply_depiction(design, self._analysis(
+            ("SHOP-01", *_in(GROUND, 10, 10)), ("STORE", 9000.0, 9000.0),
+        ))
+
+        self.assertEqual(len(design.warnings), 1)
+        self.assertIn("STORE", design.warnings[0])
+        self.assertNotIn("SHOP-01", design.warnings[0])
+
+
 class TestSampleGroundTruth(unittest.TestCase):
     """The sample submission's own figures, in the proportions the drawing has them.
 
@@ -293,6 +445,11 @@ class TestSampleGroundTruth(unittest.TestCase):
             source_drawing="input.dwg",
             occupiable_floors=["ground", "mezzanine", "first"],
             dwelling_room_counts={"KITCHEN": 12, "BEDROOM": 14},
+            # What the block vote produces on this sheet: every tenancy label shares one block,
+            # so they all inherit the ground floor -- the studio included.
+            units=[Unit(label="SHOP-01", kind="commercial", floor="ground", area_sqm=50.91),
+                   Unit(label="MEZZANINE-01", kind="mezzanine_unit", floor="mezzanine"),
+                   Unit(label="STUDIO", kind="studio", floor="ground", area_sqm=None)],
         )
         apply_depiction(design, analysis)
         return analysis, design
@@ -332,6 +489,11 @@ class TestSampleGroundTruth(unittest.TestCase):
 
         self.assertEqual(list(analysis.labels["STUDIO"].per_view), [1])
         self.assertEqual(design.view_floors["1"], "mezzanine")
+        # The point of the whole exercise: the unit schedule has to agree, because the mezzanine
+        # clause is evaluated against it. Asserting only the analysis let the model keep saying
+        # ground.
+        studio = next(u for u in design.units if u.label == "STUDIO")
+        self.assertEqual(studio.floor, "mezzanine")
 
 
 if __name__ == "__main__":

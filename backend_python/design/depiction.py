@@ -32,6 +32,8 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from .annotations import _FLOOR_RANK, MEZZANINE_UNLABELLED_WARNING, UNPLACED_WARNING_PREFIX
+
 Box = Tuple[float, float, float, float]  # (min_x, min_y, max_x, max_y)
 
 # Elements that pass *through* the storeys they serve, so one object is drawn once on every plan.
@@ -236,6 +238,8 @@ def apply_depiction(design: Any, analysis: DepictionAnalysis) -> None:
         floors[unnamed[0]] = remaining[0]
     analysis.view_floors = floors
 
+    _place_units(design, analysis, floors)
+
     design.plan_view_count = analysis.plan_view_count
     design.view_floors = {str(k): v for k, v in sorted(floors.items())}
     design.label_physical_counts = {
@@ -259,6 +263,71 @@ def apply_depiction(design: Any, analysis: DepictionAnalysis) -> None:
             floors.get(view, f"view {view}"): count
             for view, count in sorted(kitchen.per_view.items())
         }
+
+    # With the storey plans resolved, what the mezzanine carries is no longer unknown, so the
+    # caveat build_design_model raises for it stops being true -- and it directly contradicts
+    # compliance/plot_engine._mezzanine, which now reads these same figures and can fail the rule.
+    # `dwellings_by_floor` in this file is the replacement statement.
+    if floors:
+        design.warnings = [w for w in design.warnings if w != MEZZANINE_UNLABELLED_WARNING]
+
+
+def _place_units(design: Any, analysis: DepictionAnalysis, floors: Dict[int, str]) -> None:
+    """Put each unit on the storey whose plan it is actually drawn in.
+
+    `build_design_model` cannot do this. It reads text alone, so the only thing it can attribute
+    a unit by is the floor-plan titles found in the label's *owning block* -- and a sheet drawn in
+    model space puts every storey's plan in one block. That leaves it two failure modes and no
+    third option: one plan title in the block and the whole schedule is attributed to that storey,
+    or several and it declines for all of them. Which of the two you get depends on how Aspose
+    apportions entities to blocks, i.e. on whether a licence is applied, so the sample's STUDIO
+    came out on the ground floor unlicensed and unplaced licensed. It is drawn on the mezzanine
+    plan, and the permit prohibits residential there -- so the one unit whose storey decides a
+    compliance verdict was the one the block vote got wrong.
+
+    The view a label sits inside is direct evidence and is already computed. A unit is moved only
+    when its occurrences resolve to exactly one *named* storey; drawn across two named storeys it
+    is genuinely ambiguous and is left as the text analysis found it.
+
+    A label that names its own storey ("MEZZANINE-01") agrees with its view by construction here,
+    since `infer_view_floors` names the views from those same labels. If the two ever disagree the
+    drawing contradicts itself, so the disagreement is reported rather than silently resolved.
+    """
+    units = list(getattr(design, "units", None) or [])
+    if not units or not floors:
+        return
+
+    placed: List[str] = []
+    for unit in units:
+        depiction = analysis.labels.get(str(getattr(unit, "label", "")).strip().upper())
+        if depiction is None:
+            continue
+        storeys = {floors[view] for view in depiction.per_view if view in floors}
+        if len(storeys) != 1:
+            continue
+        storey = storeys.pop()
+        if unit.floor and unit.floor != storey:
+            design.warnings.append(
+                f"Unit {unit.label} is named for the {unit.floor} floor but is drawn on the "
+                f"{storey} floor plan. The drawing contradicts itself; the plan it is drawn in "
+                f"is used. Confirm which storey the unit belongs to."
+            )
+        unit.floor = storey
+        placed.append(unit.label)
+
+    if not placed:
+        return
+    # build_design_model warns about whatever it could not attribute from text. Anything resolved
+    # above is no longer unattributed, and an artifact that carries both the answer and a warning
+    # that there is no answer is worse than one that carries neither.
+    design.warnings = [w for w in design.warnings if not w.startswith(UNPLACED_WARNING_PREFIX)]
+    unplaced = [u.label for u in units if not u.floor]
+    if unplaced:
+        design.warnings.append(
+            UNPLACED_WARNING_PREFIX + ", ".join(unplaced) + ". They are not drawn inside any "
+            "identified storey plan; confirm against the plans."
+        )
+    design.units = sorted(units, key=lambda u: (_FLOOR_RANK.get(u.floor, 50), u.label))
 
 
 def infer_view_floors(analysis_labels: Dict[str, LabelDepiction], floor_markers: Dict[str, str]) -> Dict[int, str]:

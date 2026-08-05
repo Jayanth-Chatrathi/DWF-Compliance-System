@@ -394,6 +394,85 @@ class TestPlotCorroboration(unittest.TestCase):
         self.assertEqual(evaluation.status, "WARNING")
 
 
+class TestMezzanineUseRestriction(unittest.TestCase):
+    """The one condition on this certificate a drawing can outright disprove.
+
+    The plot permits residential; the mezzanine clause withholds it on that floor alone. Reading
+    unit labels, this rule could only ever answer "use not labelled" and warn -- on a drawing that
+    draws three kitchens and a studio on the mezzanine plan. The per-storey placement resolved by
+    design/depiction.py is what turns that into a finding.
+    """
+
+    def _resolved(self, **overrides) -> DesignModel:
+        """A design whose storey plans were resolved (what apply_depiction leaves behind)."""
+        return _design(view_floors={"0": "ground", "1": "mezzanine", "2": "first"}, **overrides)
+
+    @staticmethod
+    def _restricted(**overrides) -> PlanningRules:
+        """The sample's certificate: residential plot-wide, withheld on the mezzanine."""
+        return _rules(mezzanine_residential_allowed=False, **overrides)
+
+    def test_dwellings_on_the_mezzanine_fail_the_rule(self) -> None:
+        design = self._resolved(dwellings_by_floor={"ground": 1, "mezzanine": 3, "first": 6})
+        evaluation = _find(evaluate_plot_compliance(design, self._restricted()), "R-PLOT-MEZZ-USE")
+
+        self.assertEqual(evaluation.status, "FAILED")
+        self.assertEqual(evaluation.evidence["mezzanine_dwellings"], 3)
+        self.assertIn("3 dwelling(s)", evaluation.evidence["observed"])
+
+    def test_a_studio_on_the_mezzanine_fails_even_with_no_kitchen(self) -> None:
+        """A studio's kitchenette is not always labelled KITCHEN, so the unit itself has to count."""
+        design = self._resolved(
+            units=[Unit(label="STUDIO", kind="studio", floor="mezzanine", area_sqm=None)],
+        )
+        evaluation = _find(evaluate_plot_compliance(design, self._restricted()), "R-PLOT-MEZZ-USE")
+
+        self.assertEqual(evaluation.status, "FAILED")
+        self.assertEqual(evaluation.evidence["mezzanine_home_units"], ["STUDIO"])
+
+    def test_a_studio_on_another_floor_does_not_fail_it(self) -> None:
+        """Scope is the point of this rule: the plot-wide permission covers every other storey."""
+        design = self._resolved(
+            units=[Unit(label="STUDIO", kind="studio", floor="ground", area_sqm=None)],
+        )
+        evaluation = _find(evaluate_plot_compliance(design, self._restricted()), "R-PLOT-MEZZ-USE")
+
+        self.assertEqual(evaluation.status, "PASSED")
+
+    def test_a_resolved_mezzanine_with_no_dwelling_passes(self) -> None:
+        evaluation = _find(evaluate_plot_compliance(self._resolved(), self._restricted()), "R-PLOT-MEZZ-USE")
+
+        self.assertEqual(evaluation.status, "PASSED")
+        self.assertEqual(evaluation.evidence["observed"], "no dwelling drawn on the mezzanine plan")
+
+    def test_unresolved_storey_plans_still_warn(self) -> None:
+        """The fallback: no plan views means nothing can be said, and silence is not a pass."""
+        evaluation = _find(evaluate_plot_compliance(_design(), self._restricted()), "R-PLOT-MEZZ-USE")
+
+        self.assertEqual(evaluation.status, "WARNING")
+        self.assertIn("storey plans", evaluation.evidence["observed"])
+
+    def test_an_unrestricted_mezzanine_is_not_applicable(self) -> None:
+        design = self._resolved(dwellings_by_floor={"mezzanine": 3})
+        rules = _rules(mezzanine_residential_allowed=True)
+
+        self.assertEqual(_find(evaluate_plot_compliance(design, rules), "R-PLOT-MEZZ-USE").status,
+                         "NOT_APPLICABLE")
+
+    def test_no_mezzanine_floor_is_not_applicable(self) -> None:
+        design = self._resolved(floors_present=["ground", "first"])
+
+        self.assertEqual(_find(evaluate_plot_compliance(design, self._restricted()), "R-PLOT-MEZZ-USE").status,
+                         "NOT_APPLICABLE")
+
+    def test_the_breach_reaches_the_overall_verdict(self) -> None:
+        """Without geometry the report was only ever CONDITIONAL, so this was invisible."""
+        design = self._resolved(dwellings_by_floor={"mezzanine": 3})
+
+        self.assertEqual(evaluate_plot_compliance(design, self._restricted()).summary["verdict"],
+                         "NON_COMPLIANT")
+
+
 class TestReportShape(unittest.TestCase):
     def test_eight_rules_are_emitted_with_or_without_geometry(self) -> None:
         for site in (None, _site()):

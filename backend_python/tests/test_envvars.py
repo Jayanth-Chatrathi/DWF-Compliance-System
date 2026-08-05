@@ -186,6 +186,24 @@ class TestUnlicensedParseIsAnnounced(unittest.TestCase):
         self.assertTrue(any("evaluation mode" in w for w in result.warnings))
         self.assertTrue(any("truncates" in w for w in result.warnings))
 
+    def test_every_dwg_load_site_applies_the_licence(self) -> None:
+        """The regression this guards: one job read the same DWG under two licensing states.
+
+        Each Aspose entry point runs in its own `run_isolated` child process, so the
+        apply-once flag in dwg/parser.py does not carry across. Only that module applied the
+        licence, which left the compliance flow's design read and the certificate raster
+        extraction in evaluation mode -- and evaluation mode does not fail, it changes which
+        block owns an annotation, which is what unit floor attribution is grouped by.
+        """
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        for name in ("dwg/parser.py", "design/dwg_reader.py", "dwg/ole_rasters.py"):
+            text = (root / name).read_text(encoding="utf-8")
+            with self.subTest(module=name):
+                self.assertIn("Image.load", text, f"{name} is no longer a DWG load site")
+                self.assertIn("apply_license", text)
+
 
 if __name__ == "__main__":
     unittest.main()

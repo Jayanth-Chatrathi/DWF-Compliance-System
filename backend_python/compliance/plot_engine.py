@@ -9,7 +9,16 @@ the same compliance.models.ComplianceReport shape.
 Every evaluation carries an explicit method + confidence + recommendation so the report never
 over-claims: text-derived facts (floors, use) are high-confidence; annotation-derived geometry
 (setback) is medium and flagged for survey verification; things the drawing does not state
-(mezzanine use, parking count) are WARNINGs, not silent passes.
+(parking count) are WARNINGs, not silent passes.
+
+Three rules read the *resolved* extraction rather than raw text. `_setback` and `_coverage` take
+measured geometry (below); `_mezzanine` takes the per-storey label placement that
+`design/depiction.py` derives from the same reconciled plot copies. That last one matters because
+the mezzanine clause is a floor-scoped carve-out from a plot-wide permission: the plot permits
+residential, the mezzanine does not, and only a per-storey view of what is drawn can tell whether
+the carve-out is breached. Reading unit labels alone, this rule could only ever say "use not
+labelled" and warn - on a drawing that draws three kitchens and a studio on the mezzanine plan.
+Each still falls back to its previous behaviour when the plan views were not resolved.
 
 Two of those rules are no longer annotation-derived when the extraction pipeline's geometry is
 available. `design.site_geometry` measures the plot boundary and the building outline out of
@@ -174,16 +183,64 @@ def _mezzanine(design: DesignModel, rules: PlanningRules) -> RuleEvaluation:
             status="NOT_APPLICABLE", entity=_entity(design), page_id=None,
             evidence={"reason": "no mezzanine floor in design"}, confidence=0.9, provenance={},
         )
-    if rules.mezzanine_residential_allowed is False:
-        # The drawing does not label mezzanine unit use; residential is prohibited there.
-        status = "WARNING"
-        note = (
-            "Mezzanine is present and residential use is prohibited on it, but the mezzanine "
-            "unit use is not labelled in the drawing. Verify the mezzanine is commercial/office only."
+    if rules.mezzanine_residential_allowed is not False:
+        return RuleEvaluation(
+            rule_id="R-PLOT-MEZZ-USE",
+            rule_name="Mezzanine use restriction (no residential)",
+            status="NOT_APPLICABLE", entity=_entity(design), page_id=None,
+            evidence={
+                "required": "unrestricted",
+                "observed": "mezzanine present; the conditions restrict its use",
+                "method": "planning conditions",
+                "recommendation": "No mezzanine use restriction in the conditions.",
+            },
+            confidence=0.6,
+            provenance={"rule": "planning conditions - mezzanine clause"},
         )
-        conf = 0.4
+
+    # What the drawing actually puts on the mezzanine. Both figures come from the depiction pass
+    # (design/depiction.py), which partitions the sheet's labels by the storey plan they are drawn
+    # in -- so they are per-storey counts of objects, not label tallies. Until this rule read them
+    # it reported "the mezzanine unit use is not labelled in the drawing" on a drawing that draws
+    # three kitchens and a studio there, which is the single condition this certificate carries
+    # that a drawing can outright disprove.
+    dwellings = int((design.dwellings_by_floor or {}).get("mezzanine", 0) or 0)
+    homes = [u.label for u in design.units if u.floor == "mezzanine" and u.kind in ("residential", "studio")]
+    # Distinguish "the plans were read and showed nothing" from "the plans were never resolved".
+    # Only the first can clear the rule; the second is the old WARNING and must stay one.
+    resolved = bool(design.dwellings_by_floor) or bool(design.view_floors)
+
+    if dwellings or homes:
+        found = []
+        if dwellings:
+            # Counted per storey plan, one kitchen per dwelling; a studio's kitchenette is not
+            # always labelled KITCHEN, so the two are reported side by side rather than summed.
+            found.append(f"{dwellings} dwelling(s) by kitchen count")
+        if homes:
+            found.append(f"{len(homes)} unit(s) labelled as a home ({', '.join(homes)})")
+        status, conf = "FAILED", _MEASURED_CONFIDENCE
+        observed = "residential accommodation drawn on the mezzanine plan: " + " and ".join(found)
+        note = (
+            f"The certificate permits residential use on this plot but expressly withholds it on "
+            f"the mezzanine, and the mezzanine plan draws {' and '.join(found)}. This is a direct "
+            f"conflict with the mezzanine clause, not a plot-wide use question - the plot-wide "
+            f"permission does not reach this floor. Remove the residential accommodation from the "
+            f"mezzanine or apply to vary the condition."
+        )
+    elif resolved:
+        status, conf = "PASSED", _MEASURED_CONFIDENCE
+        observed = "no dwelling drawn on the mezzanine plan"
+        note = ""
     else:
-        status, note, conf = "NOT_APPLICABLE", "No mezzanine use restriction in the conditions.", 0.6
+        # No plan views resolved, so nothing can be said about what is drawn where.
+        status, conf = "WARNING", 0.4
+        observed = "mezzanine units present; use not labelled and the storey plans were not resolved"
+        note = (
+            "Mezzanine is present and residential use is prohibited on it, but the storey plans "
+            "could not be resolved, so what is drawn on the mezzanine is unknown. Verify the "
+            "mezzanine is commercial/office only."
+        )
+
     return RuleEvaluation(
         rule_id="R-PLOT-MEZZ-USE",
         rule_name="Mezzanine use restriction (no residential)",
@@ -191,14 +248,20 @@ def _mezzanine(design: DesignModel, rules: PlanningRules) -> RuleEvaluation:
         entity=_entity(design),
         page_id=None,
         evidence={
-            "required": "commercial/office only" if rules.mezzanine_residential_allowed is False else "unrestricted",
-            "observed": "mezzanine units present; use not labelled",
+            "required": "commercial/office only",
+            "observed": observed,
+            "mezzanine_dwellings": dwellings,
+            "mezzanine_home_units": homes,
             "studios_present": design.studios_present,
-            "method": "DXF labels (mezzanine unit use not stated)",
+            "method": "per-storey label placement (design/depiction.py) against the mezzanine clause"
+                      if resolved else "DXF labels (storey plans not resolved)",
             "recommendation": note,
         },
         confidence=conf,
-        provenance={"rule": "planning conditions - mezzanine clause"},
+        provenance={
+            "design": "labels placed inside the mezzanine storey plan",
+            "rule": "planning conditions - mezzanine clause",
+        },
     )
 
 

@@ -56,6 +56,17 @@ _TENANCY = re.compile(
 )
 _RESID_ROOM = re.compile(r"\b(BED\s*ROOM|BEDROOM|MAJLIS|KITCHEN|LIVING|DINING)\b", re.I)
 
+# Opening of the warning raised for units this module cannot attribute to a storey from text.
+# `design/depiction.py` rewrites it once the plan views have placed them, so the constant is
+# shared rather than the string being matched twice and left to drift.
+UNPLACED_WARNING_PREFIX = "No single floor-plan title identifies the storey of: "
+
+# Likewise for the mezzanine caveat below: true of text analysis, but not once the storey plans
+# have been resolved and compliance/plot_engine._mezzanine has read what is drawn on them.
+MEZZANINE_UNLABELLED_WARNING = (
+    "Mezzanine use is not explicitly labelled; verify it is non-residential per the planning conditions."
+)
+
 # Rooms that indicate a *dwelling*, counted so the absence of FLAT-nn labels stops reading as the
 # absence of homes. A kitchen is the conventional one-per-dwelling marker; the rest corroborate.
 _DWELLING_ROOMS = ("KITCHEN", "BEDROOM", "MAJLIS", "LIVING", "DINING", "HALL")
@@ -162,6 +173,15 @@ def _modal(values: List[float]) -> Optional[float]:
     counts = Counter(values)
     top = max(counts.values())
     return min(v for v, c in counts.items() if c == top)
+
+
+def _modal_number(texts: Sequence[str], pattern: str) -> Optional[float]:
+    """Most common number matched by `pattern` across `texts`; None if nothing matches.
+
+    Order-free by construction, which is the point: see the misc-facts block in
+    `build_design_model` for what taking the first match instead cost.
+    """
+    return _modal([float(m.group(1)) for t in texts if (m := re.search(pattern, t, re.I))])
 
 
 def _nearest(px: float, py: float, points: List[Tuple[float, float, object]]) -> Optional[object]:
@@ -435,13 +455,20 @@ def build_design_model(texts: Sequence[Annotation], source_drawing: str) -> Desi
     model.annotated_setback_m = _modal(plausible)
 
     # ---- misc facts ----
+    # Road and corridor widths are taken as the *modal* label, the same way the setback is, and
+    # for the same reason: a site plan labels each boundary it draws, so a corner plot carries one
+    # label per abutting road. The sample draws "----ROAD 30.00----" six times, "----ROAD
+    # 24.00----" once and "----ROAD 18.00----" once. Taking the first match made the answer depend
+    # on the order Aspose happened to yield annotations in -- which is not stable across a
+    # licensed and an unlicensed parse: the same drawing read 30 m one way and 24 m the other,
+    # and only 30 agrees with the certificate. Modal is order-free and picks the boundary the
+    # plot most abuts. `built_up_pct` stays first-match: it comes from the fee/area table, where
+    # it is printed once, and there is nothing to take a mode over.
+    model.road_width_m = _modal_number(all_texts, r"ROAD\D*([0-9]+(?:\.[0-9]+)?)")
+    model.commercial_corridor_width_m = _modal_number(
+        all_texts, r"COMMERCIAL\s*(?:PATH|CORRIDOR|PASSAGE)\D*([0-9]+(?:\.[0-9]+)?)"
+    )
     for txt in all_texts:
-        if model.road_width_m is None and (m := re.search(r"ROAD\D*([0-9]+(?:\.[0-9]+)?)", txt, re.I)):
-            model.road_width_m = float(m.group(1))
-        if model.commercial_corridor_width_m is None and (
-            m := re.search(r"COMMERCIAL\s*(?:PATH|CORRIDOR|PASSAGE)\D*([0-9]+(?:\.[0-9]+)?)", txt, re.I)
-        ):
-            model.commercial_corridor_width_m = float(m.group(1))
         if model.built_up_pct is None and (m := re.search(r"BUILT[\s\-]*UP.*?([0-9]+(?:\.[0-9]+)?)\s*%", txt, re.I)):
             model.built_up_pct = float(m.group(1))
         if "PARKING" in txt.upper() and txt not in model.parking_annotations:
@@ -458,7 +485,7 @@ def build_design_model(texts: Sequence[Annotation], source_drawing: str) -> Desi
     unplaced = [u.label for u in model.units if not u.floor]
     if unplaced:
         model.warnings.append(
-            "No single floor-plan title identifies the storey of: " + ", ".join(unplaced) + ". "
+            UNPLACED_WARNING_PREFIX + ", ".join(unplaced) + ". "
             "Their floor is left unspecified rather than guessed; confirm against the plans."
         )
     if model.annotated_setback_m is None and model.setbacks:
@@ -469,6 +496,6 @@ def build_design_model(texts: Sequence[Annotation], source_drawing: str) -> Desi
     if model.built_up_pct is None:
         model.warnings.append("Built-up percentage not found in vector text; read it from the fee/area table or certificate.")
     if "mezzanine" in model.floors_present:
-        model.warnings.append("Mezzanine use is not explicitly labelled; verify it is non-residential per the planning conditions.")
+        model.warnings.append(MEZZANINE_UNLABELLED_WARNING)
 
     return model

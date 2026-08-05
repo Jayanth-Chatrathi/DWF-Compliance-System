@@ -30,7 +30,7 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
-from dwg.parser import release_image
+from dwg.parser import apply_license, release_image
 
 from .annotations import Annotation, build_design_model, clean_text
 from .models import DesignModel
@@ -247,6 +247,14 @@ def read_design(dwg_path: "Path | str") -> DesignModel:
     if not dwg_path.exists():
         raise FileNotFoundError(dwg_path)
 
+    # This runs in its own `run_isolated` child process, so the licence has to be applied here
+    # too -- dwg/parser.py applying it does not carry across the process boundary. Without it
+    # this read was the one part of a job still parsing in evaluation mode, which does not fail
+    # but does re-attribute annotations to different owner blocks. See dwg/parser.apply_license.
+    licence_warning = apply_license(cad)
+    if licence_warning:
+        LOGGER.warning("design: %s", licence_warning)
+
     image = cad.Image.load(str(dwg_path))
     try:
         cad_image = cast(CadImage, image)
@@ -259,4 +267,7 @@ def read_design(dwg_path: "Path | str") -> DesignModel:
         release_image(image)
 
     LOGGER.info("design: read %d placed annotations from %s", len(texts), dwg_path.name)
-    return build_design_model(texts, source_drawing=dwg_path.name)
+    model = build_design_model(texts, source_drawing=dwg_path.name)
+    if licence_warning:
+        model.warnings.append(licence_warning)
+    return model
