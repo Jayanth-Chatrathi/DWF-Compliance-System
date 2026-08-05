@@ -7,6 +7,22 @@ sources: []
 
 Synthesized project knowledge base for DWF-Compliance-System. Start here each session.
 
+**Latest, as of 2026-08-05: a job's artifacts can now be read one storey at a time.** Every
+artifact the pipeline writes covers the whole sheet, so `cad_model.json` holds every floor's walls
+in one list with nothing saying which is which — any wrong count had to be investigated against the
+whole drawing. `backend_python/floors/` slices them into `data/jobs/{job_id}/floors/{floor}/`, one
+directory per drawn storey, reusing the plan views `site_geometry`/`depiction` already find rather
+than deriving a second set; a new **Floor Breakdown** section in the UI picks a storey and lists
+its files. The slices are a partition — floors plus an `unassigned` bucket add back up to the whole
+artifact — and nothing in them is recomputed, so a figure that is wrong on a floor is wrong
+upstream. Two findings from building it: storey names have to come from `design.json`, since
+`site_geometry.json` is written before the elimination step that names the last storey (on the
+sample that is the first floor, 7,474 entities), and `SiteGeometry` gained `plan_views` because the
+box↔clearances join it performs did not exist anywhere — the two lists are ordered differently, so
+pairing them by position attributes one storey's setback to another. Existing jobs are **not**
+backfilled: floors are written for new uploads only. Suite **499 passed / 1 skipped**. See
+[[pipeline]] §6 and `wiki/log.md`.
+
 **Latest, as of 2026-08-04: every CLI run was parsing the drawing in Aspose.CAD's evaluation mode,
 and the cross-view label dedup that blocked half a dozen answers now works.** `.env` was read by a
 private helper inside `api/main.py`, so only the API server saw `ASPOSE_CAD_LICENSE_PATH`; evaluation

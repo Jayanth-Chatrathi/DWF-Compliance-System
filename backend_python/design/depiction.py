@@ -76,6 +76,15 @@ class DepictionAnalysis:
     duplicate_view_count: int = 0
     view_floors: Dict[int, str] = field(default_factory=dict)
     labels: Dict[str, LabelDepiction] = field(default_factory=dict)
+    # The boxes every `per_view` index above refers to, in the drawing's own coordinates. Kept
+    # because they are the only thing that can attribute anything *other* than a label to a
+    # storey: floors/partition.py slices the extraction artifacts (entities, walls, rooms) by
+    # asking which of these a coordinate falls in, and it cannot re-derive them -- finding them
+    # requires the certificate reconciliation in site_geometry.
+    view_boxes: List[Box] = field(default_factory=list)
+    # Views drawing the same storey twice: {duplicate index -> the index it repeats}. Summing
+    # them would double that storey, so consumers must fold rather than list them separately.
+    duplicate_views: Dict[int, int] = field(default_factory=dict)
 
     def physical(self, label: str) -> Optional[int]:
         found = self.labels.get(label.upper())
@@ -86,6 +95,8 @@ class DepictionAnalysis:
             "plan_view_count": self.plan_view_count,
             "duplicate_view_count": self.duplicate_view_count,
             "view_floors": {str(k): v for k, v in sorted(self.view_floors.items())},
+            "view_boxes": [list(box) for box in self.view_boxes],
+            "duplicate_views": {str(k): v for k, v in sorted(self.duplicate_views.items())},
             "labels": {k: v.to_dict() for k, v in sorted(self.labels.items())},
         }
 
@@ -158,7 +169,7 @@ def analyse_depiction(
     view_floors: Optional[Dict[int, str]] = None,
 ) -> DepictionAnalysis:
     """Resolve `(label, x, y)` annotations into per-storey and physical counts."""
-    analysis = DepictionAnalysis(view_floors=dict(view_floors or {}))
+    analysis = DepictionAnalysis(view_floors=dict(view_floors or {}), view_boxes=list(boxes))
     if not boxes:
         return analysis
 
@@ -180,6 +191,7 @@ def analyse_depiction(
             placements[view].append((key, x, y))
 
     duplicates = _duplicate_views(placements, boxes)
+    analysis.duplicate_views = dict(sorted(duplicates.items()))
     analysis.duplicate_view_count = len(duplicates)
     analysis.plan_view_count = len(boxes) - len(duplicates)
 

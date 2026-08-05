@@ -54,6 +54,12 @@ are easy to confuse; see `wiki/architecture.md`'s top note.
 - `rag/`, `query/`
   - Retrieval/query layer over the knowledge model, live via `POST /chat/{job_id}`,
     `POST /query/{job_id}`, `GET /rag/status/{job_id}`.
+- `floors/`
+  - Slices a finished job's artifacts into `data/jobs/{job_id}/floors/{floor}/`, one directory per
+    drawn storey, so a wrong count can be narrowed to a floor instead of restarting from the whole
+    drawing. Runs after `flow/` (the storey plans are the plot copies it reconciles) and produces
+    nothing but a stated reason when there are none. Purely derivative — it filters, it never
+    recomputes. Served by `GET /results/{job_id}/floors[/{floor}/{artifact}]`.
 - `build_cad_model.py`
   - Standalone CLI: builds a CAD knowledge model from normalized entity JSON input. Not called by
     `process_dwg.py`, but live/tested/documented — don't confuse with genuinely-dead root scripts.

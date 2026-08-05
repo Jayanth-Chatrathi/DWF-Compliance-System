@@ -4,6 +4,7 @@ import { useLanguage } from "./i18n/LanguageContext";
 import { formatEtaDuration, formatSourcesCount, statusLabel } from "./i18n/format";
 import EntitySummary from "./components/EntitySummary";
 import DownloadableFiles from "./components/DownloadableFiles";
+import FloorExplorer from "./components/FloorExplorer";
 import FileUpload from "./components/FileUpload";
 import ScanList from "./components/ScanList";
 import ScanDetail from "./components/ScanDetail";
@@ -490,6 +491,11 @@ function App() {
             autoOpenEmail={autoOpenEmailModal}
             onAutoOpenEmailHandled={() => setAutoOpenEmailModal(false)}
           />
+        </div>
+        {/* Same per-run artifacts as the sheet index above, but sliced per storey - renders
+            nothing until a run has finished, since `results` is only set then. */}
+        <div className="reveal-card reveal-card-full" style={{ "--delay": "400ms" }}>
+          <FloorExplorer jobId={results?.job_id} />
         </div>
       </div>
     );

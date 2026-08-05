@@ -484,6 +484,9 @@ Net effect of the two fixes on the sample job: artifacts **3,082 MB → 301 MB (
 | `/results/{job_id}/tab/{tab}` | GET | Lazy per-tab data fetch (added 2026-07-22) |
 | `/results/{job_id}/tab/{tab}/download` | GET | Size-guarded raw-artifact download fallback (added 2026-07-22) |
 | `/results/{job_id}/raw/{artifact}` | GET | General raw-artifact download, broader artifact-type coverage (added 2026-07-22) |
+| `/results/{job_id}/floors` | GET | The run's per-storey slices and each one's files (added 2026-08-05, see §6) |
+| `/results/{job_id}/floors/{floor}/{artifact}` | GET | One artifact filtered to one storey, same size guard as the tab routes (added 2026-08-05) |
+| `/results/{job_id}/floors/{floor}/{artifact}/download` | GET | The same file as a download (added 2026-08-05) |
 | `/events/{job_id}` | GET | Newline-delimited JSON event stream |
 | `/rag/status/{job_id}` | GET | RAG ingestion/index status for a job |
 | `/chat/{job_id}` | POST | Chat over a job's knowledge model (RAG) |
@@ -554,6 +557,57 @@ confirmed working post-migration; 178 passed / 1 skipped.
 `compliance_report` columns and there's no unified `chat_messages` table at all, so full
 consolidation onto one shared table remains a bigger, not-yet-scheduled cross-team schema change
 (see [[DWF-Account-Persistence-Scope]]'s open items).
+
+## 6. Per-storey artifact slices (`floors/`, added 2026-08-05)
+
+Every artifact above covers the whole sheet, so all the storeys are mixed together in each one:
+`cad_model.json` holds the ground floor's walls and the first floor's walls in one list and
+nothing in the file says which is which. `backend_python/floors/partition.py` writes
+`data/jobs/{job_id}/floors/{floor}/` holding the same artifacts filtered to one storey, plus an
+`index.json` the API and UI read.
+
+**A floor is a plan-view box.** This deliberately reuses the storeys §0/§4 already identify rather
+than deriving a second, disagreeing set: `design/site_geometry.py` finds the plot-boundary copies
+(one per drawn storey) while reconciling against the certificate, and `design/depiction.py` names
+some of them from the tenancy labels drawn inside. Three consequences worth knowing:
+
+- **It runs after the compliance flow, and only when that flow measured geometry.** No
+  `site_geometry.json` means no plan views and therefore no floors; `index.json` then carries
+  `available: false` and a reason, which the API passes through as a 200, not a 404 — "this run
+  has no plan views" is an ordinary outcome the UI has to explain.
+- **Storey names come from `design.json`, not `site_geometry.json`.** The two disagree by
+  construction: site geometry is written in `measure_site_node`, *before* `apply_depiction` runs
+  the elimination step that names the last unnamed storey. On the sample that step is the only
+  thing that identifies the first floor (it carries no tenancy label of its own), so reading site
+  geometry alone buries a real storey — 7,474 semantic entities on the sample — in a `view-NN`
+  bucket.
+- **A plan view nothing named is kept as `view-NN`, and everything outside every view goes to
+  `unassigned`.** The unassigned bucket is not a leftover bin: it holds the elevation and section
+  linework, the title block, and every `cad_model.json` text label, since those are all positioned
+  at `[0, 0]` (the known upstream gap noted in §4). A count that looks short on every floor is
+  usually accounted for there.
+
+The slices are a **partition**: floors plus `unassigned` add back up to the whole artifact, each
+item appears exactly once, and nothing is recomputed — a figure that is wrong on a floor is wrong
+upstream. Attribution is one representative point per item (insertion point, bounding-box centre,
+midpoint) tested for containment, with two guards that matter: an item larger than the view box in
+*both* axes is not attributed to it (a sheet border drawn around every view has its centre inside
+one of them), and a bare position of exactly `[0, 0]` is read as "no position recorded" rather than
+a coordinate, since that is what both artifacts emit when they have none.
+
+Two supporting additions upstream, both purely additive to the artifacts: `DepictionAnalysis` now
+serializes `view_boxes`/`duplicate_views` (the boxes every `per_view` index refers to — they cannot
+be re-derived without the certificate reconciliation), and `SiteGeometry` gained `plan_views`,
+which joins each box to its plot/footprint entity ids, built-up area, clearances and storey name.
+That join previously did not exist anywhere: `view_clearances_m` is ordered by plot entity id and
+`view_boxes` left to right, so anything pairing them by position would silently attribute one
+storey's setback to another. `view_clearances_m` itself is unchanged, so no verdict moved.
+
+Measured on job `audit1` (8 plan views, 3 named): 9 entries, 1.4 s, ~90 MB of slices against
+~108 MB of source artifacts, and the mezzanine's 3 KITCHEN labels reconcile against
+`dwellings_by_floor.mezzanine == 3` with `R-PLOT-MEZZ-USE` appearing on that storey and no other.
+Served by `GET /results/{job_id}/floors[/{floor}/{artifact}[/download]]` and rendered by
+`frontend/src/components/FloorExplorer.jsx` on the dashboard and in Documents → a past scan.
 
 ## Reproducibility tooling
 

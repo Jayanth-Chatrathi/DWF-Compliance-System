@@ -38,7 +38,10 @@ Units
 Every coordinate in `dxf_semantic.json` is millimetres: `dwg/parser.py` scales the raw drawing
 by `DWG_ASSUMED_UNIT` on load and records the result as `units.canonical_unit`. Everything this
 module returns is metres or square metres, converted once at the boundary, because
-`guidelines.models.PlanningRules` is in metres.
+`guidelines.models.PlanningRules` is in metres. The single exception is `PlanView.box_mm`, which
+stays in the drawing's canonical millimetres and says so in its name: it is not a measurement but
+a selector, used to ask which plan view an entity in another artifact is drawn inside, and those
+artifacts hold raw millimetre coordinates. Converting it would mean converting back at every use.
 """
 
 from __future__ import annotations
@@ -120,6 +123,33 @@ class PlotEdge:
 
 
 @dataclass
+class PlanView:
+    """One drawn storey: its plot copy, the outline inside it, and what that view measures.
+
+    The per-view figures already existed but were spread across three lists ordered three
+    different ways -- `view_clearances_m` by plot entity id, `depiction.view_boxes` left to
+    right, `built_up_spread_sqm` by area -- so joining "the mezzanine's box" to "the mezzanine's
+    clearances" outside this module meant re-deriving an ordering, and getting it wrong silently
+    attributes one storey's setback to another. They are joined here, where the pairing that
+    produced them is still in hand, and indexed by box so the index matches `depiction.per_view`.
+    """
+
+    index: int                                         # index into depiction.view_boxes
+    box_mm: List[float] = field(default_factory=list)  # [min_x, min_y, max_x, max_y], drawing units
+    floor: str = ""                                    # "" when no label names this view's storey
+    plot_entity_id: str = ""
+    footprint_entity_id: str = ""
+    built_up_sqm: float = 0.0
+    clearances_m: List[float] = field(default_factory=list)
+    # Set when this view redraws a storey another view already carries; its content belongs to
+    # that view's floor rather than to a storey of its own.
+    duplicate_of: Optional[int] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
 class SiteGeometry:
     """Measured plot/building geometry, reconciled against the municipal certificate."""
 
@@ -158,6 +188,10 @@ class SiteGeometry:
     # Edge clearances for every view, not just the greatest-extent one used for coverage. A
     # setback applies to the whole building, so the binding case is the tightest storey.
     view_clearances_m: List[List[float]] = field(default_factory=list)
+    # The same per-view facts joined to the box and storey each belongs to -- see PlanView. This
+    # is what lets a consumer work one storey at a time; `view_clearances_m` above stays as it is
+    # because `binding_clearances_m` only needs the set, not which storey produced which.
+    plan_views: List[PlanView] = field(default_factory=list)
 
     warnings: List[str] = field(default_factory=list)
 
@@ -199,6 +233,7 @@ class SiteGeometry:
         payload["edges"] = [e.to_dict() for e in self.edges]
         payload["built_up_spread_sqm"] = list(self.built_up_spread_sqm)
         payload["depiction"] = self.depiction.to_dict()
+        payload["plan_views"] = [v.to_dict() for v in self.plan_views]
         return payload
 
 
@@ -306,10 +341,12 @@ def build_site_geometry(
     # the sample it measures 1.93 m to one side boundary while another view measures 1.91 m), so
     # every view is measured and the evaluator is given all of them.
     view_clearances: List[List[float]] = []
+    clearances_by_plot: Dict[str, List[float]] = {}
     for key in sorted(best_by_view):
         pairing = best_by_view[key]
         view_edges = _measure_edges(pairing.plot["poly"], pairing.footprint["poly"], LineString)
         view_clearances.append([e.clearance_m for e in view_edges])
+        clearances_by_plot[key] = view_clearances[-1]
 
     if len(insides) > 1 and (max(insides) - min(insides)) / max(insides) > 0.10:
         warnings.append(
@@ -325,11 +362,10 @@ def build_site_geometry(
     # The plot copies just reconciled are one per drawn storey, which is exactly the partition a
     # label count needs: the sheet writes BATH once per bathroom *per view*, so without knowing
     # where the views are, every count is an upper bound. See design/depiction.py.
-    depiction = analyse_depiction(
-        _label_placements(semantic),
-        plan_view_boxes(candidate["poly"] for candidate in plot_candidates),
-    )
+    boxes = plan_view_boxes(candidate["poly"] for candidate in plot_candidates)
+    depiction = analyse_depiction(_label_placements(semantic), boxes)
     depiction.view_floors = infer_view_floors(depiction.labels, _FLOOR_MARKERS)
+    plan_views = _plan_views(boxes, best_by_view, clearances_by_plot, depiction)
 
     encroachment_area = max(0.0, (foot_poly.area - best.inside_area) / _MM2_PER_M2)
     crossing = [e for e in edges if e.encroaches]
@@ -365,6 +401,7 @@ def build_site_geometry(
         depiction=depiction,
         built_up_spread_sqm=(round(min(insides) / _MM2_PER_M2, 2), round(max(insides) / _MM2_PER_M2, 2)),
         view_clearances_m=view_clearances,
+        plan_views=plan_views,
         warnings=warnings,
     )
     LOGGER.info(
@@ -491,6 +528,57 @@ def _pair_footprints(
                 continue
             pairings.append(_Pairing(plot=plot, footprint=cand, inside_area=inside))
     return pairings
+
+
+def _plan_views(
+    boxes: Sequence[Tuple[float, float, float, float]],
+    best_by_view: Dict[str, _Pairing],
+    clearances_by_plot: Dict[str, List[float]],
+    depiction: DepictionAnalysis,
+) -> List[PlanView]:
+    """Join each plan-view box to the pairing, floor and clearances measured on it.
+
+    The join is by box, not by position in either list, because the two orderings genuinely
+    differ: `plan_view_boxes` sorts left to right and collapses identical boxes (a sheet draws
+    the plot outline and the setting-out layout over each other), while the pairings are keyed by
+    plot entity id. Several plot copies can therefore share one box; the greatest built extent
+    among them is the one reported, matching how coverage picks its view.
+    """
+    if not boxes:
+        return []
+
+    index_of = {tuple(box): i for i, box in enumerate(boxes)}
+    best_for_box: Dict[int, Tuple[str, _Pairing]] = {}
+    for plot_id in sorted(best_by_view):
+        pairing = best_by_view[plot_id]
+        try:
+            bounds = tuple(round(float(v), 3) for v in pairing.plot["poly"].bounds)
+        except (AttributeError, TypeError, ValueError):
+            continue
+        index = index_of.get(bounds)
+        if index is None:
+            continue
+        current = best_for_box.get(index)
+        if current is None or pairing.inside_area > current[1].inside_area:
+            best_for_box[index] = (plot_id, pairing)
+
+    views: List[PlanView] = []
+    for index, box in enumerate(boxes):
+        view = PlanView(
+            index=index,
+            box_mm=[float(v) for v in box],
+            floor=depiction.view_floors.get(index, ""),
+            duplicate_of=depiction.duplicate_views.get(index),
+        )
+        found = best_for_box.get(index)
+        if found is not None:
+            plot_id, pairing = found
+            view.plot_entity_id = plot_id
+            view.footprint_entity_id = str(pairing.footprint["id"])
+            view.built_up_sqm = round(pairing.inside_area / _MM2_PER_M2, 2)
+            view.clearances_m = list(clearances_by_plot.get(plot_id, []))
+        views.append(view)
+    return views
 
 
 def _label_placements(semantic: Dict[str, Any]) -> List[Tuple[str, float, float]]:

@@ -951,3 +951,39 @@ despite `[[pipeline]]` section 4 describing it as deduplicated, so the assistant
 for a ten-unit building; `rag/retriever.py`'s always-include `fetch_objects` passes no `limit` and
 `unit` is not among the always-included types, so "list every unit" returned 7 of 10 without
 flagging it.
+
+## [2026-08-05] ingest | Per-storey artifact slices, so a wrong count can be narrowed to a floor
+
+Read `design/site_geometry.py`, `design/depiction.py`, `design/annotations.py`, `api/routes.py`,
+`frontend/src/App.jsx`, `frontend/src/components/DownloadableFiles.jsx`/`ScanDetail.jsx`, and job
+`audit1`'s artifacts, then measured the new partition against that job end to end.
+
+Added `backend_python/floors/` (`partition.py`), written after the compliance flow: it slices
+`dxf_semantic.json`, `cad_model.json`, `building_spatial_model.json`/`spatial_debug.json`,
+`design.json` and `compliance_report.json` into `data/jobs/{job_id}/floors/{floor}/`, one directory
+per drawn storey, plus a per-floor `summary.json` and `labels.json`. A floor is a plan-view box, so
+this reuses the storeys `site_geometry`/`depiction` already find rather than deriving a second set.
+Served by three new endpoints and rendered by `frontend/src/components/FloorExplorer.jsx` on the
+dashboard and in Documents -> a past scan. Detail in `[[pipeline]]` section 6.
+
+Three things the implementation had to get right and one thing it found. Storey names must come
+from `design.json`, not `site_geometry.json` -- site geometry is written before `apply_depiction`'s
+elimination step, so on the sample it is missing the first floor entirely and 7,474 entities would
+land in an unnamed `view-NN` bucket. `SiteGeometry` gained `plan_views` because the join it
+performs did not previously exist anywhere: `view_clearances_m` is ordered by plot entity id while
+the boxes are ordered left to right, so any consumer pairing them by position would attribute one
+storey's setback to another; `view_clearances_m` itself is untouched and no verdict moved. And a
+bare position of exactly `[0, 0]` is now read as "no position recorded" rather than a coordinate --
+a test with a plan view covering the origin showed `cad_model.json`'s text labels (all 2,715 of
+them, positioned at `[0, 0]` per the known upstream gap) being attributed to that storey, which is
+a far worse answer than "unplaced" and much harder to notice.
+
+Verified on `audit1`: 9 entries (ground/mezzanine/first, five unnamed plan views, unassigned), 1.4 s,
+partition lossless per artifact list, rooms 6+7+3+2+1+2+0+1+7 = 29 and openings 19+24+40+2+3 = 88
+matching the whole-job totals exactly, units 5 ground / 5 mezzanine matching `design.json`, and the
+mezzanine's 3 KITCHEN labels matching `dwellings_by_floor.mezzanine`. Suite 466 -> 499 passed / 1
+skipped (`tests/test_floor_partition.py`, `tests/test_api_floors.py`).
+
+Not done, deliberately: existing jobs are not backfilled -- floors are written by the pipeline for
+new uploads only, so the runs already in `data/jobs/` show the "no floor breakdown" reason until
+reprocessed. `relation_graph.json` is not sliced (no floor meaning, and 150 MB on this job).

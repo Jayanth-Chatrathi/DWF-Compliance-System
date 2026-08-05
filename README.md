@@ -123,6 +123,9 @@ For determinism validation, always use `grid` or specify explicitly in compariso
 | `/events/{job_id}` | GET | Stream processing events (newline-delimited JSON) |
 | `/results/{job_id}/summary` | GET | Cheap dashboard summary (entity counts, generated-file list) |
 | `/results/{job_id}/raw/{artifact}` | GET | Download one generated artifact (see Job Artifacts below) |
+| `/results/{job_id}/floors` | GET | Which storeys this run produced, and which files each one has. `available: false` with a `reason` when the drawing's plan views were never located (see Job Artifacts below) |
+| `/results/{job_id}/floors/{floor}/{artifact}` | GET | One artifact filtered to one storey. Returns a `too_large` marker with a download link past the inline-preview limit |
+| `/results/{job_id}/floors/{floor}/{artifact}/download` | GET | The same file, streamed as a download |
 | `/jobs` | GET | This org's previous scans, newest first. **Only returns fully-complete runs** by default — extraction finished, a compliance report generated, and RAG ingestion succeeded; a run that dead-ended partway through is hidden here (though never deleted) so it doesn't show up as a broken entry in Documents/Chat. Pass `?include_incomplete=true` to see everything, for debugging |
 | `/jobs/{job_id}/title` | PATCH | Rename a scan |
 
@@ -156,7 +159,24 @@ data/jobs/{job_id}/
   events.json                        # Processing event log (scratch, TTL-swept)
   rag_status.json                    # RAG ingestion status/chunk count (scratch, TTL-swept —
                                       # falls back to a live Weaviate check once it's gone)
+  floors/                            # The same artifacts, sliced per drawn storey
+    index.json                       #   the floors this run has, and each one's files
+    {floor}/summary.json             #   that storey's plan-view boxes, clearances and counts
+    {floor}/dxf_semantic.json        #   \
+    {floor}/cad_model.json           #    | the whole-job artifact of the same name, filtered
+    {floor}/rooms.json               #    | to what the drawing draws inside that storey's plan
+    {floor}/labels.json              #    | (labels.json also carries the physical count each
+    {floor}/units.json               #    | label resolved to, for auditing the depiction logic)
+    {floor}/compliance.json          #   /
 ```
+
+`floors/` is a debugging view, written after the compliance flow because the storey plans are the
+plot-boundary copies that flow reconciles against the certificate — a run with no
+`site_geometry.json` has no floors, and `floors/index.json` records that as a reason rather than
+an error. `{floor}` is a storey name (`ground`, `mezzanine`, ...), `view-NN` for a plan view no
+label named, or `unassigned` for everything drawn outside every plan (elevations, sections, the
+title block). The slices are a partition: the floors plus `unassigned` add back up to the whole
+artifact, and nothing in them is recomputed. See `backend_python/floors/partition.py`.
 
 `data/jobs/` is git-ignored and subject to a TTL sweep once durable data is captured elsewhere
 (compliance report → Postgres, chunks → Weaviate) — the scratch files above disappearing doesn't

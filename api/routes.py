@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -22,6 +23,7 @@ if str(CORE_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(CORE_BACKEND_DIR))
 
 from envvars import getenv
+from floors import FLOOR_ARTIFACTS, FLOORS_DIRNAME, INDEX_FILENAME
 from process_dwg import process_dwg as run_full_pipeline
 from query.engine import CADQueryEngine
 
@@ -629,6 +631,39 @@ def _run_compliance_flow(job_id: str, job_dir: Path, input_path: Path) -> None:
         )
 
 
+def _build_floor_artifacts(job_id: str, job_dir: Path) -> None:
+    """Slice the finished artifacts into one directory per drawn storey.
+
+    Runs after the compliance flow because that is what produces `site_geometry.json`, and the
+    storey plans are found there -- as the plot-boundary copies the flow reconciles against the
+    municipal certificate. Without it there is nothing to slice by, which the index records as a
+    reason rather than an error.
+
+    Non-fatal, like the compliance flow and RAG ingestion above it: this is a debugging view of
+    an extraction that has already succeeded, so a failure here must not discard the run.
+    """
+    try:
+        from floors import build_floor_artifacts
+
+        index = build_floor_artifacts(job_dir, job_id=job_id)
+        if index.get("available"):
+            _append_event(
+                job_id, level="info",
+                message=f"Floor breakdown written: {index.get('floor_count', 0)} floor(s)",
+                stage="Floors",
+                details={"floors": [f.get("key") for f in index.get("floors", [])]},
+            )
+        else:
+            _append_event(job_id, level="info", message="No floor breakdown for this run",
+                          stage="Floors", details={"reason": index.get("reason", "")})
+    except Exception as exc:  # noqa: BLE001
+        _append_event(
+            job_id, level="warning",
+            message=f"Floor breakdown not generated (extraction still succeeded): {exc}",
+            stage="Floors",
+        )
+
+
 def _run_pipeline(job_id: str) -> None:
     job_dir = _job_dir(job_id)
     input_path = job_dir / "input.dwg"
@@ -674,6 +709,9 @@ def _run_pipeline(job_id: str) -> None:
             return
 
         _run_compliance_flow(job_id, job_dir, input_path)
+
+        _set_status(job_id, "processing", 94, "Splitting artifacts by floor")
+        _build_floor_artifacts(job_id, job_dir)
 
         _set_status(job_id, "processing", 95, "Aggregating extracted JSON outputs")
         _collect_extracted_info(job_id, job_dir)
@@ -1197,6 +1235,101 @@ def results_raw(
             return JSONResponse(report)
 
     raise HTTPException(status_code=404, detail="Artifact not found")
+
+
+# Per-storey slices of the artifacts above, written by backend_python/floors/. A floor key is a
+# directory name taken (sanitised) from drawing text, and an artifact name is a fixed filename -
+# both are validated against what the job's own index.json declares before anything is opened, so
+# a request can only ever reach a file this job actually produced.
+_FLOOR_KEY_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+
+def _floors_dir(job_dir: Path) -> Path:
+    return job_dir / FLOORS_DIRNAME
+
+
+def _floor_index(job_dir: Path) -> Dict[str, Any]:
+    """This job's floor index, or an unavailable-with-a-reason payload.
+
+    Deliberately not a 404 when the file is missing: "this run has no floor breakdown" is a
+    normal outcome (the plot geometry never reconciled, or the job predates this feature), and
+    the UI needs to say which rather than render an error.
+    """
+    path = _floors_dir(job_dir) / INDEX_FILENAME
+    if not path.exists():
+        return {
+            "job_id": job_dir.name,
+            "available": False,
+            "reason": "This run has no floor breakdown. Runs processed before the breakdown "
+                      "existed do not have one; re-upload the drawing to produce it.",
+            "floor_count": 0,
+            "artifacts": dict(FLOOR_ARTIFACTS),
+            "floors": [],
+        }
+    return _read_json(path)
+
+
+def _floor_file(job_dir: Path, floor: str, artifact: str) -> Path:
+    """Resolve one floor artifact's path, refusing anything the index does not list."""
+    if not _FLOOR_KEY_PATTERN.match(floor) or artifact not in FLOOR_ARTIFACTS:
+        raise HTTPException(status_code=404, detail="Unknown floor artifact")
+
+    index = _floor_index(job_dir)
+    known = {str(f.get("key")) for f in (index.get("floors") or [])}
+    if floor not in known:
+        raise HTTPException(status_code=404, detail=f"Unknown floor: {floor}")
+
+    floors_dir = _floors_dir(job_dir).resolve()
+    path = (floors_dir / floor / FLOOR_ARTIFACTS[artifact]).resolve()
+    # Belt and braces on top of the pattern check above: a resolved path that escaped the floors
+    # directory is never served, whatever produced it.
+    if floors_dir not in path.parents or not path.exists():
+        raise HTTPException(status_code=404, detail=f"{artifact} not available for floor {floor}")
+    return path
+
+
+@router.get("/results/{job_id}/floors")
+def results_floors(job_id: str, user: dict = Depends(get_current_user)) -> Dict[str, Any]:
+    """Which floors this run produced, and which files each one has."""
+    return _floor_index(_require_completed_job(job_id))
+
+
+@router.get("/results/{job_id}/floors/{floor}/{artifact}")
+def results_floor_artifact(
+    job_id: str,
+    floor: str,
+    artifact: str,
+    user: dict = Depends(get_current_user),
+) -> Dict[str, Any]:
+    """One floor artifact's JSON, with the same size guard as the whole-job tabs.
+
+    A floor slice is usually far smaller than the artifact it came from, but not always - the
+    unassigned bucket holds everything the drawing places outside every plan, which on a sheet
+    with elevations and sections is most of it.
+    """
+    path = _floor_file(_require_completed_job(job_id), floor, artifact)
+    size_bytes = path.stat().st_size
+    if size_bytes > _INLINE_PREVIEW_MAX_BYTES:
+        return {
+            "too_large": True,
+            "floor": floor,
+            "artifact": artifact,
+            "size_bytes": size_bytes,
+            "download_url": f"/results/{job_id}/floors/{floor}/{artifact}/download",
+        }
+    return _read_json(path)
+
+
+@router.get("/results/{job_id}/floors/{floor}/{artifact}/download", response_model=None)
+def results_floor_artifact_download(
+    job_id: str,
+    floor: str,
+    artifact: str,
+    user: dict = Depends(get_current_user),
+) -> FileResponse:
+    path = _floor_file(_require_completed_job(job_id), floor, artifact)
+    return FileResponse(path, media_type="application/json",
+                        filename=f"{job_id}_{floor}_{artifact}.json")
 
 
 @router.get("/events/{job_id}", response_model=EventLogResponse)

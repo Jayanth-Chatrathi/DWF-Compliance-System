@@ -17,9 +17,9 @@ to the annotation-derived value rather than being over-claimed.
 from .annotations import build_design_model, clean_text
 from .dwg_reader import read_design
 from .models import DesignModel, SetbackAnnotation, Unit
-from .site_geometry import PlotEdge, SiteGeometry, build_site_geometry, read_site_geometry
+from .site_geometry import PlanView, PlotEdge, SiteGeometry, build_site_geometry, read_site_geometry
 
 __all__ = [
     "DesignModel", "Unit", "SetbackAnnotation", "read_design", "build_design_model", "clean_text",
-    "SiteGeometry", "PlotEdge", "read_site_geometry", "build_site_geometry",
+    "SiteGeometry", "PlotEdge", "PlanView", "read_site_geometry", "build_site_geometry",
 ]

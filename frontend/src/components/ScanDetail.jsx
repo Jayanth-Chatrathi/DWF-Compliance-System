@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import api from "../apiClient";
+import FloorExplorer from "./FloorExplorer";
 import { useLanguage } from "../i18n/LanguageContext";
 // Email feature disabled for demo - see EmailReportButton.jsx
 // import EmailReportButton from "./EmailReportButton";
@@ -77,6 +78,13 @@ function ScanDetail({ jobId, onBack }) {
             </div>
           )}
         </section>
+      </div>
+
+      {/* The report states a verdict; this is where the storey behind a finding gets read.
+          Independent of the PDF above - a run can have a floor breakdown without a report,
+          and vice versa, so this renders on its own error/empty states. */}
+      <div style={{ marginTop: "16px" }}>
+        <FloorExplorer jobId={jobId} />
       </div>
     </div>
   );
