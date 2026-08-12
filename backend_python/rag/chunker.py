@@ -984,48 +984,155 @@ class JobChunker:
             metadata=self._meta("spatial_summary"),
         )]
 
-    def _chunk_room_spatial(self) -> List[Chunk]:
-        """One chunk per detected room from room_spatial.json.
+    def _chunk_room_spatial(self) -> List[Chunk]:  # noqa: C901
+        """One chunk per room, fusing two independent dimension pipelines.
 
-        Each chunk carries a room's label, floor, level datum, and its
-        authoritative dimensions (extracted directly from DIMENSION entities
-        by the room_enricher, not inferred from polygon geometry).
+        Source A -- ``building_spatial_model.json`` (text_anchor pipeline):
+          Uses spatial proximity of TEXT entities to DIMENSION entities inside
+          the same drawing region.  Emits ``dimension_texts`` per room and a
+          polygon ``area`` in mm squared.
+
+        Source B -- ``room_spatial.json`` (Voronoi-proximity pipeline):
+          Assigns every DIMENSION to the nearest room label by axis-weighted
+          Euclidean distance.  Emits ``all_dimensions_m`` plus winner dims.
+
+        Fusion logic:
+          1. Parse dimension values from Source A.  If it has a usable pair,
+             that is the primary answer (it is tied directly to matched
+             DIMENSION entities via spatial overlap, not mere proximity).
+          2. If Source A is incomplete, fall back to Source B.
+          3. Cross-validate: when both sources agree within 15 percent, mark
+             high-confidence.  When they disagree, surface both so the LLM
+             can reason rather than blindly trusting a wrong winner.
+          4. Include the polygon area as an independent sanity check.
         """
-        data = self._load("room_spatial.json")
-        if not data:
+        import re as _re
+
+        spatial = self._load("building_spatial_model.json") or {}
+        room_sp = self._load("room_spatial.json") or {}
+
+        rooms_rs = room_sp.get("rooms") or []
+        if not rooms_rs:
             return []
-        rooms = data.get("rooms") or []
-        if not rooms:
-            return []
+
+        # Build lookup: label (upper) -> list of spatial-model room records
+        sm_by_label: Dict[str, List[Dict[str, Any]]] = {}
+        for r in spatial.get("rooms") or []:
+            lbl = str(r.get("vlm_label") or r.get("label") or "").strip().upper()
+            if lbl:
+                sm_by_label.setdefault(lbl, []).append(r)
+
+        def _parse_m(t: str):
+            m = _re.search(r"([\d]+(?:\.[\d]+)?)", t.replace(",", "."))
+            return float(m.group(1)) if m else None
 
         chunks: List[Chunk] = []
-        for room in rooms:
-            label = room.get("label") or "unnamed"
-            floor = room.get("floor") or ""
-            level = room.get("level") or ""
-            dims = room.get("dimensions") or {}
+        for room in rooms_rs:
+            label    = str(room.get("label") or "unnamed")
+            floor    = room.get("floor") or ""
+            level    = room.get("level") or ""
+            room_id  = room.get("id") or ""
             all_dims = room.get("all_dimensions_m") or []
-            room_id = room.get("id") or ""
-            width_m = dims.get("width_m")
-            depth_m = dims.get("depth_m")
-            area_sqm = room.get("area_sqm")
+            dims_b   = room.get("dimensions") or {}
+
+            # Source B: Voronoi winners
+            w_b = dims_b.get("width_m")
+            d_b = dims_b.get("depth_m")
+            if w_b is None:
+                cands = [v for v in (dims_b.get("width_candidates_m") or []) if v <= 10.0]
+                w_b = cands[0] if cands else None
+            if d_b is None:
+                cands = [v for v in (dims_b.get("depth_candidates_m") or []) if v <= 10.0]
+                d_b = cands[0] if cands else None
+
+            # Source A: spatial-model text_anchor
+            lx, ly = (room.get("label_position") or [0.0, 0.0])[:2]
+            sm_records = sm_by_label.get(label.upper()) or []
+            if len(sm_records) > 1 and (lx or ly):
+                sm_records = sorted(
+                    sm_records,
+                    key=lambda r: (
+                        (r["centroid"][0] / 1000.0 - lx) ** 2
+                        + (r["centroid"][1] / 1000.0 - ly) ** 2
+                    ),
+                )
+            sm: Dict[str, Any] = sm_records[0] if sm_records else {}
+            dim_texts_a: List[str] = sm.get("dimension_texts") or []
+            area_mm2: float = float(sm.get("area") or 0)
+            area_m2_poly = round(area_mm2 / 1_000_000, 2) if area_mm2 > 0 else None
+
+            parsed_a = sorted(
+                [v for v in (_parse_m(t) for t in dim_texts_a) if v and 0.3 <= v <= 30.0]
+            )
+            w_a = d_a = None
+            if len(parsed_a) >= 2:
+                w_a, d_a = parsed_a[0], parsed_a[1]
+            elif len(parsed_a) == 1:
+                if w_b and abs(parsed_a[0] - w_b) < abs(parsed_a[0] - (d_b or 999)):
+                    w_a = parsed_a[0]
+                else:
+                    d_a = parsed_a[0]
+
+            # Fusion
+            width_m = w_a if w_a else w_b
+            depth_m = d_a if d_a else d_b
+            source_note = ""
+
+            if w_a and d_a and w_b and d_b:
+                agree_w = abs(w_a - w_b) / max(w_a, 0.01) < 0.15
+                agree_d = abs(d_a - d_b) / max(d_a, 0.01) < 0.15
+                if agree_w and agree_d:
+                    source_note = " (confirmed by two independent extraction pipelines)"
+                else:
+                    source_note = (
+                        f" [spatial-model: {w_a:.2f}x{d_a:.2f} m"
+                        f" | Voronoi: {w_b:.2f}x{d_b:.2f} m"
+                        f" -- spatial-model value preferred]"
+                    )
+            elif w_a or d_a:
+                source_note = " (spatial-model pipeline)"
+            elif w_b or d_b:
+                source_note = " (Voronoi proximity pipeline)"
+
+            area_sqm = area_m2_poly
+            if not area_sqm and width_m and depth_m:
+                area_sqm = round(width_m * depth_m, 2)
+
+            cross_note = ""
+            if area_m2_poly and width_m and depth_m:
+                computed = round(width_m * depth_m, 2)
+                err = abs(computed - area_m2_poly) / max(area_m2_poly, 0.01)
+                if err < 0.15:
+                    cross_note = (
+                        f"\nCross-check: {width_m:.2f} x {depth_m:.2f}"
+                        f" = {computed:.2f} sqm, consistent with polygon area"
+                        f" {area_m2_poly:.2f} sqm. HIGH confidence."
+                    )
+                else:
+                    cross_note = (
+                        f"\nCross-check: {width_m:.2f} x {depth_m:.2f}"
+                        f" = {computed:.2f} sqm does NOT match polygon area"
+                        f" {area_m2_poly:.2f} sqm -- dimensions or polygon may be imprecise."
+                    )
 
             if width_m and depth_m:
-                dim_sentence = f"{width_m:.2f} m (width) x {depth_m:.2f} m (depth)"
+                dim_sentence = f"{width_m:.2f} m (width) x {depth_m:.2f} m (depth){source_note}"
+            elif width_m:
+                dim_sentence = f"{width_m:.2f} m (width; depth unresolved){source_note}"
+            elif depth_m:
+                dim_sentence = f"{depth_m:.2f} m (depth; width unresolved){source_note}"
             else:
-                dim_sentence = "unknown"
+                dim_sentence = "unknown (no dimension annotations resolved to this room)"
 
             area_clause = f"\nPre-calculated Area: {area_sqm:.2f} sqm." if area_sqm else ""
 
-            sub_dims = [
-                v for v in all_dims
-                if v not in [width_m, depth_m] and v <= 10.0
-            ][:4]
+            used = {width_m, depth_m} - {None}
+            sub_dims = [v for v in all_dims if v not in used and 0.1 <= v <= 10.0][:4]
             other_dims = ""
             if sub_dims:
                 other_dims = (
-                    f"\nOther nearby dimension annotations: "
-                    f"{', '.join(f'{v:.2f} m' for v in sub_dims)}."
+                    f"\nOther nearby Voronoi annotations: "
+                    f"{chr(39).join('')}{(', '.join(f'{v:.2f} m' for v in sub_dims))}."
                 )
 
             floor_clause = f"  |  Floor: {floor}" if floor else ""
@@ -1033,10 +1140,11 @@ class JobChunker:
 
             text = (
                 f"Room: {label}{floor_clause}{level_clause}\n"
-                f"Dimensions (authoritative, from CAD dimension annotations): {dim_sentence}."
-                f"{area_clause}{other_dims}\n"
-                f"Note: Use ONLY these values when answering questions about the size of {label}. "
-                f"Do NOT use polygon-area estimates from other sources for this room."
+                f"Dimensions (authoritative, from CAD annotations): {dim_sentence}."
+                f"{area_clause}{cross_note}{other_dims}\n"
+                f"Note: Use ONLY these values when answering questions about "
+                f"the size of {label}. Do NOT use polygon-area estimates from "
+                f"other sources for this room."
             )
 
             chunks.append(Chunk(

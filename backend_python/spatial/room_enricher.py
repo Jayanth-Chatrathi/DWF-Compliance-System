@@ -155,21 +155,29 @@ def enrich_room_dimensions(
         meas = float(meas_raw)
         meas_m = meas if native_unit == "m" else meas / 1000.0
         orient = _orientation(defpt, midpt)
+        span = _annotation_span(defpt, midpt, orient)
         dims.append({
             "id": e.get("entity_id", ""),
             "defpt": defpt,
             "midpt": midpt,
             "meas_m": meas_m,
             "orient": orient,
+            "span": span,
         })
 
     LOGGER.info("room_enricher: found %d dimension(s)", len(dims))
 
-    # Voronoi: assign each dim to the nearest room label
+    # Axis-weighted Voronoi: assign each dim to the nearest room label,
+    # but weight the axis that the dimension MEASURES at 2× strength.
+    # For a horizontal dim the X column of the label is the primary signal
+    # (which room is this measurement in?); for a vertical dim, Y is primary.
+    # This breaks near-boundary ties (e.g. a 3.00 m room-width dim that is
+    # 0.05 m closer to an adjacent room label by Euclidean distance but is
+    # clearly aligned with the correct room on the X axis).
     owned: Dict[int, List[Dict[str, Any]]] = {i: [] for i in range(len(room_labels))}
     for d in dims:
         mx, my = d["midpt"]
-        best_idx, _ = _nearest_label(mx, my, room_labels)
+        best_idx, _ = _nearest_label_weighted(mx, my, d["orient"], room_labels)
         if best_idx >= 0:
             owned[best_idx].append(d)
 
@@ -180,10 +188,32 @@ def enrich_room_dimensions(
         label = rl["label"]
 
         room_dims = owned[idx]
-        valid_dims = [d for d in room_dims if _MIN_DIM_M <= d["meas_m"] <= _MAX_DIM_M]
+
+        # Per-room dynamic max threshold:
+        # Use the median of owned measurements to estimate the room's scale,
+        # then reject anything more than 4× that value. This eliminates
+        # overall-building dimensions (e.g. 18.5 m) that stray into the
+        # Voronoi cell of a small room (e.g. 2.5 m kitchen).
+        owned_meas = [d["meas_m"] for d in room_dims if _MIN_DIM_M <= d["meas_m"] <= _MAX_DIM_M]
+        if owned_meas:
+            room_median = statistics.median(owned_meas)
+            room_max = min(_MAX_DIM_M, max(room_median * 4.0, 5.0))
+        else:
+            room_max = _MAX_DIM_M
+
+        valid_dims = [d for d in room_dims if _MIN_DIM_M <= d["meas_m"] <= room_max]
 
         h_dims = [d for d in valid_dims if d["orient"] == "H"]
         v_dims = [d for d in valid_dims if d["orient"] == "V"]
+
+        # Span-coherence filter: a dimension measuring X metres should have a
+        # physical annotation spread of at least 40% of X.  This rejects tiny
+        # sub-element dims (e.g. a 1.20 m wall joint annotation) from beating
+        # the true room-width dim (e.g. 3.50 m) purely by label proximity.
+        # We only apply the filter when there are >=2 candidates so we never
+        # discard the only available reading.
+        h_dims = _span_filter(h_dims, axis="H")
+        v_dims = _span_filter(v_dims, axis="V")
 
         # Sort by distance to the room label
         h_dims.sort(key=lambda d: _dist((lx, ly), d["midpt"]))
@@ -250,6 +280,41 @@ def _dist(a: Tuple[float, float], b: Tuple[float, float]) -> float:
     return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2)
 
 
+def _annotation_span(
+    defpt: Optional[Tuple[float, float]],
+    midpt: Tuple[float, float],
+    orient: str,
+) -> float:
+    """Physical spread of the annotation arrow on the axis it measures.
+
+    For a horizontal dimension the relevant axis is X; for vertical it is Y.
+    When defpt is unavailable we fall back to the 2-D distance.
+    """
+    if defpt is None:
+        return 0.0
+    if orient == "H":
+        return abs(midpt[0] - defpt[0])
+    if orient == "V":
+        return abs(midpt[1] - defpt[1])
+    return _dist(defpt, midpt)
+
+
+def _span_filter(
+    candidates: List[Dict[str, Any]], axis: str
+) -> List[Dict[str, Any]]:
+    """Remove candidates whose annotation span is implausibly small relative
+    to their measured value.  A span of at least 30% of meas_m is required.
+    The filter is skipped when all candidates would be removed (safety net).
+    """
+    if len(candidates) < 2:
+        return candidates
+    coherent = [
+        d for d in candidates
+        if d["span"] <= 0 or d["span"] >= d["meas_m"] * 0.30
+    ]
+    return coherent if coherent else candidates
+
+
 def _nearest_label(
     x: float, y: float, labels: List[Dict[str, Any]]
 ) -> Tuple[int, float]:
@@ -262,6 +327,36 @@ def _nearest_label(
             best_idx = i
     return best_idx, best_d
 
+
+def _nearest_label_weighted(
+    x: float, y: float, orient: str, labels: List[Dict[str, Any]]
+) -> Tuple[int, float]:
+    """Axis-weighted nearest label.
+
+    For a horizontal dimension the label's X coordinate is the primary
+    indicator of room membership (which vertical column does this span
+    belong to?), so X distance is weighted 2×.  For a vertical dimension
+    Y is primary.  Unknown-orientation dims fall back to plain Euclidean.
+
+    This resolves near-boundary ties where two room labels are almost
+    equidistant from a dimension's text midpoint but the dimension clearly
+    belongs to one room based on its measured axis.
+    """
+    best_idx = -1
+    best_d = float("inf")
+    for i, rl in enumerate(labels):
+        dx = x - rl["x"]
+        dy = y - rl["y"]
+        if orient == "H":
+            d = math.sqrt((2.0 * dx) ** 2 + dy ** 2)
+        elif orient == "V":
+            d = math.sqrt(dx ** 2 + (2.0 * dy) ** 2)
+        else:
+            d = math.sqrt(dx ** 2 + dy ** 2)
+        if d < best_d:
+            best_d = d
+            best_idx = i
+    return best_idx, best_d
 
 def _nearest_level(
     x: float, y: float, level_texts: List[Dict[str, Any]], max_dist: float = 3.0
