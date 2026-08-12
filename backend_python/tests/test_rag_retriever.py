@@ -61,7 +61,7 @@ class _FakeClient:
 
 def _retrieve(collection):
     with mock.patch("rag.retriever.get_client", return_value=_FakeClient(collection)), \
-         mock.patch("rag.retriever.OpenAIEmbedder") as embedder:
+         mock.patch("rag.retriever.CohereEmbedder") as embedder:
         embedder.return_value.embed_query.return_value = [0.0, 0.1]
         return HybridRetriever("job1").retrieve("how many rooms?")
 
@@ -135,7 +135,7 @@ class TestAlwaysIncludeFetch(unittest.TestCase):
         client = _FakeClient(collection)
         client.collections = SimpleNamespace(exists=lambda name: False, get=lambda name: collection)
         with mock.patch("rag.retriever.get_client", return_value=client), \
-             mock.patch("rag.retriever.OpenAIEmbedder") as embedder:
+             mock.patch("rag.retriever.CohereEmbedder") as embedder:
             embedder.return_value.embed_query.return_value = [0.0]
             self.assertEqual(HybridRetriever("job1").retrieve("q"), [])
 

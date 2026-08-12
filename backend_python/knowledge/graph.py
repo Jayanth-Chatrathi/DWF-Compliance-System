@@ -28,6 +28,7 @@ EDGE_TYPES: Set[str] = {
     "ADJACENT_TO",
     "ANNOTATES",
     "BOUNDARY_OF",
+    "MEASURES",
 }
 
 

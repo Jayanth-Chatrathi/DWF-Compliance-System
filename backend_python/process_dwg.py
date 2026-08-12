@@ -39,6 +39,7 @@ from geometry.normalizer import normalize_pages_directory
 from knowledge.builder import build_knowledge_model
 from relations.engine import RelationEngine
 from spatial.topology import build_spatial_model
+from spatial.room_enricher import enrich_room_dimensions
 
 LOGGER = logging.getLogger(__name__)
 ProgressCallback = Callable[[str, str, Optional[int], Dict[str, Any]], None]
@@ -283,8 +284,16 @@ def process_dwg(
     normalize_workers: Optional[int] = None,
     progress_callback: Optional[ProgressCallback] = None,
     skip_compliance: bool = False,
+    build_relation_graph: bool = True,
 ) -> Dict[str, Any]:
-    """Run full DWG processing pipeline and write all required output artifacts."""
+    """Run the DWG pipeline.
+
+    ``relation_graph.json`` is a diagnostic artifact only: the spatial, knowledge,
+    and compliance stages build from the normalized page geometry, not from that
+    graph.  Callers processing ordinary uploads can therefore disable it to avoid
+    materialising an unbounded all-entity relation graph.  It remains enabled by
+    default for CLI/backward compatibility and explicit relation-engine analysis.
+    """
     start = time.perf_counter()
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -295,6 +304,7 @@ def process_dwg(
     cad_model_summary_path = output_dir / "cad_model_summary.json"
     relation_graph_path = output_dir / "relation_graph.json"
     spatial_model_path = output_dir / "building_spatial_model.json"
+    room_spatial_path = output_dir / "room_spatial.json"
     knowledge_model_path = output_dir / "building_knowledge_model.json"
     knowledge_graph_path = output_dir / "knowledge_graph.json"
     compliance_report_path = output_dir / "compliance_report.json"
@@ -332,6 +342,7 @@ def process_dwg(
             "domain_profile": domain_profile,
             "spatial_index_backend": resolved_spatial_backend,
             "normalize_workers": resolved_normalize_workers,
+            "build_relation_graph": build_relation_graph,
         },
         "outputs": {
             "dxf_semantic": str(semantic_path),
@@ -503,55 +514,137 @@ def process_dwg(
         _emit_progress(progress_callback, "Building model", "Writing page semantic", 84)
         _write_page_semantic(normalized_pages, page_semantic_path, entity_registry_path)
 
-        _emit_progress(progress_callback, "Building model", "Building relation graph", 85)
-        relation_entities = (entity.to_dict() for page in normalized_pages for entity in page.entities)
-        relation_engine = RelationEngine(spatial_index_backend=resolved_spatial_backend)
+        if build_relation_graph:
+            _emit_progress(progress_callback, "Building model", "Building relation graph", 85)
+            relation_entities = (entity.to_dict() for page in normalized_pages for entity in page.entities)
+            relation_engine = RelationEngine(spatial_index_backend=resolved_spatial_backend)
 
-        def _relation_progress(details: Dict[str, Any]) -> None:
-            phase = str(details.get("phase") or "")
-            if phase == "index_ready":
-                _emit_progress(
-                    progress_callback,
-                    "Building model",
-                    "Relation graph indexing complete",
-                    85,
-                    details,
-                )
-                return
-            if phase == "processing":
-                processed = int(details.get("processed_entities") or 0)
-                total = int(details.get("total_entities") or 0)
-                pct = details.get("processed_pct")
-                msg = f"Relation graph processing {processed}/{total} entities ({pct}%)"
-                _emit_progress(
-                    progress_callback,
-                    "Building model",
-                    msg,
-                    85,
-                    details,
-                )
-                return
-            if phase == "complete":
-                _emit_progress(
-                    progress_callback,
-                    "Building model",
-                    "Relation graph processing complete",
-                    86,
-                    details,
-                )
+            def _relation_progress(details: Dict[str, Any]) -> None:
+                phase = str(details.get("phase") or "")
+                if phase == "index_ready":
+                    _emit_progress(
+                        progress_callback,
+                        "Building model",
+                        "Relation graph indexing complete",
+                        85,
+                        details,
+                    )
+                    return
+                if phase == "processing":
+                    processed = int(details.get("processed_entities") or 0)
+                    total = int(details.get("total_entities") or 0)
+                    pct = details.get("processed_pct")
+                    msg = f"Relation graph processing {processed}/{total} entities ({pct}%)"
+                    _emit_progress(
+                        progress_callback,
+                        "Building model",
+                        msg,
+                        85,
+                        details,
+                    )
+                    return
+                if phase == "complete":
+                    _emit_progress(
+                        progress_callback,
+                        "Building model",
+                        "Relation graph processing complete",
+                        86,
+                        details,
+                    )
 
-        relation_graph, relation_benchmarks = relation_engine.build_graph_with_progress(
-            relation_entities,
-            progress_callback=_relation_progress,
-        )
-        relation_engine.write_graph(relation_graph, relation_graph_path, relation_benchmarks)
-        _emit_progress(
-            progress_callback,
-            "Building model",
-            "Relation graph written",
-            86,
-            relation_benchmarks,
-        )
+            relation_graph, relation_benchmarks = relation_engine.build_graph_with_progress(
+                relation_entities,
+                progress_callback=_relation_progress,
+            )
+            relation_engine.write_graph(relation_graph, relation_graph_path, relation_benchmarks)
+            _emit_progress(
+                progress_callback,
+                "Building model",
+                "Relation graph written",
+                86,
+                relation_benchmarks,
+            )
+        else:
+            _emit_progress(
+                progress_callback,
+                "Building model",
+                "Relation graph skipped for this upload",
+                86,
+                {"reason": "not required by spatial, knowledge, or compliance stages"},
+            )
+
+        # ── Optional VLM room-detection stage ──────────────────────────────────
+        # Gated by DWG_VLM_ENABLED=true in .env.  When disabled (the default)
+        # or when llama-server is unreachable, this block is a no-op and the
+        # spatial model runs exactly as before.  Failures are non-fatal.
+        vlm_hints: List[Any] = []
+        vlm_enabled = (getenv("DWG_VLM_ENABLED", "false") or "false").lower().strip() in {
+            "1", "true", "yes",
+        }
+        if vlm_enabled:
+            _emit_progress(progress_callback, "Building model", "Running VLM room detection", 83)
+            try:
+                from vlm.client import VLMClient
+                from vlm.render import render_page_tiles
+                from vlm.room_detector import detect_rooms_from_image
+                from vlm.spatial_merger import merge_vlm_hints
+
+                vlm_client = VLMClient()
+                if not vlm_client.is_available():
+                    LOGGER.warning(
+                        "VLM stage enabled but llama-server is unreachable at %s — "
+                        "skipping visual room detection (geometry-only fallback).",
+                        vlm_client.base_url,
+                    )
+                    report["warnings"].append(
+                        f"VLM stage enabled (DWG_VLM_ENABLED=true) but llama-server "
+                        f"is not reachable at {vlm_client.base_url}. "
+                        "Room detection will use geometry only."
+                    )
+                else:
+                    render_dir = output_dir / "renders"
+                    tile_size = int((getenv("VLM_TILE_SIZE_PX", "1536") or "1536").strip())
+                    overlap = float((getenv("VLM_TILE_OVERLAP", "0.15") or "0.15").strip())
+
+                    page_results = render_page_tiles(
+                        page_semantic_path=page_semantic_path,
+                        entity_registry_path=entity_registry_path,
+                        render_dir=render_dir,
+                        tile_size_px=tile_size,
+                        overlap=overlap,
+                    )
+                    all_tiles = [tile for pr in page_results for tile in pr.tiles]
+                    LOGGER.info("VLM: rendered %d tiles across %d page(s)", len(all_tiles), len(page_results))
+
+                    raw_detections = detect_rooms_from_image(all_tiles, vlm_client)
+                    LOGGER.info("VLM: detected %d raw room candidates", len(raw_detections))
+
+                    if raw_detections:
+                        # entity list is not available at this stage — pass empty list;
+                        # merge_vlm_hints will still do bbox→coords conversion and
+                        # polygon matching.  Text-entity matching needs the flattened
+                        # entity list which is built inside build_spatial_model().
+                        # The spatial_merger in topology receives the enriched hints.
+                        vlm_hints = merge_vlm_hints(
+                            vlm_detections=raw_detections,
+                            rooms=[],
+                            room_polygons={},
+                            entities=[],
+                            page_id=str(page_results[0].page_id) if page_results else "page_001",
+                        )
+                        _emit_progress(
+                            progress_callback,
+                            "Building model",
+                            f"VLM detected {len(vlm_hints)} room labels",
+                            84,
+                            {"vlm_hints": len(vlm_hints)},
+                        )
+
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.warning("VLM stage failed (non-fatal): %s", exc)
+                report["warnings"].append(f"VLM room detection stage failed and was skipped: {exc}")
+                vlm_hints = []
+        # ── End VLM stage ──────────────────────────────────────────────────────
 
         _emit_progress(progress_callback, "Building model", "Building spatial model", 87)
         build_spatial_model(
@@ -560,7 +653,19 @@ def process_dwg(
             debug_output_path=spatial_debug_path,
             entity_registry_path=entity_registry_path,
             progress_callback=_make_stage_progress_relay(progress_callback, "Building model", 87),
+            vlm_hints=vlm_hints if vlm_hints else None,
+            dxf_semantic_path=semantic_path,
         )
+        # Room-dimension enrichment: link every room label to its DIMENSION annotations
+        # via Voronoi ownership. Non-fatal — extraction has already succeeded by this point.
+        try:
+            _emit_progress(progress_callback, "Building model", "Enriching room dimensions", 89)
+            enrich_room_dimensions(
+                dxf_semantic_path=semantic_path,
+                output_path=room_spatial_path,
+            )
+        except Exception as _re_exc:  # noqa: BLE001
+            LOGGER.warning("Room dimension enrichment failed (non-fatal): %s", _re_exc)
         _emit_progress(progress_callback, "Building model", "Building knowledge model", 91)
         knowledge_model = build_knowledge_model(
             spatial_model_path=spatial_model_path,
@@ -642,6 +747,7 @@ def main() -> int:
     parser.add_argument("--domain-profile", default="building", help="Domain profile for classification/compliance (e.g., building, industrial)")
     parser.add_argument("--spatial-index-backend", choices=["auto", "grid", "rtree"], default=None, help="Force spatial index backend for reproducible runs")
     parser.add_argument("--normalize-workers", type=int, default=None, help="Force normalization worker count for reproducible runs")
+    parser.add_argument("--skip-relation-graph", action="store_true", help="Skip the optional relation_graph.json diagnostic artifact")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -659,6 +765,7 @@ def main() -> int:
         domain_profile=str(args.domain_profile or "building"),
         spatial_index_backend=args.spatial_index_backend,
         normalize_workers=args.normalize_workers,
+        build_relation_graph=not args.skip_relation_graph,
     )
     ok = result.get("conversion_status") == "completed" and not result.get("errors")
 

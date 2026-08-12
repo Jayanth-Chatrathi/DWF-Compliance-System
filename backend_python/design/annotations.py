@@ -148,7 +148,7 @@ def _floor_named_by_label(label: str) -> str:
     Stronger than any surrounding context: a unit that states its own floor is not a guess.
     """
     for name, pattern in _FLOOR_PATTERNS:
-        if name != "roof" and pattern.search(label):
+        if pattern.search(label):
             return name
     return ""
 
@@ -311,7 +311,7 @@ def build_design_model(texts: Sequence[Annotation], source_drawing: str) -> Desi
     for txt in all_texts:
         floors.update(_floors_in(txt))
     model.floors_present = sorted(floors, key=lambda f: _FLOOR_RANK.get(f, 50))
-    model.occupiable_floors = [f for f in model.floors_present if f != "roof"]
+    model.occupiable_floors = [f for f in model.floors_present]
     model.height_code = _height_code(model.occupiable_floors)
     annotated: List[str] = []
     for txt in all_texts:
@@ -340,7 +340,7 @@ def build_design_model(texts: Sequence[Annotation], source_drawing: str) -> Desi
         # plans in one block is genuinely ambiguous from text alone, so it resolves to unknown
         # and is warned about below rather than guessed at.
         plan_floors = sorted(
-            {f for (t, _, _) in entries for f in _plan_floors_in(t) if f != "roof"},
+            {f for (t, _, _) in entries for f in _plan_floors_in(t)},
             key=lambda f: _FLOOR_RANK.get(f, 50),
         )
         block_floor = plan_floors[0] if len(plan_floors) == 1 else ""

@@ -27,7 +27,7 @@ olefile>=0.47       # read the OLE compound documents embedded in the DWG's OLE2
 
 # RAG system
 weaviate-client>=4.0.0
-openai>=1.30.0
+cohere>=5.0.0
 
 # Development dependencies (optional)
 pytest>=7.0

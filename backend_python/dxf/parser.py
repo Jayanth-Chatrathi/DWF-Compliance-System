@@ -378,12 +378,24 @@ class EzdxfParser:
             )
 
         if etype == "DIMENSION":
+            reference_points = [
+                self._point_xyz(getattr(entity.dxf, name))
+                for name in ("defpoint2", "defpoint3", "defpoint4", "defpoint5")
+                if getattr(entity.dxf, name, None) is not None
+            ]
             geometry = {
                 "defpoint": self._point_xyz(getattr(entity.dxf, "defpoint", (0.0, 0.0, 0.0))),
                 "text_midpoint": self._point_xyz(getattr(entity.dxf, "text_midpoint", (0.0, 0.0, 0.0))),
                 "angle": float(getattr(entity.dxf, "angle", 0.0)),
+                "reference_points": reference_points,
             }
             common_props["dimension_type"] = int(getattr(entity.dxf, "dimtype", 0))
+            try:
+                measurement = entity.get_measurement()
+            except (AttributeError, TypeError, ValueError):
+                measurement = None
+            if isinstance(measurement, (int, float)) and not isinstance(measurement, bool):
+                common_props["measurement"] = float(measurement)
             return self._mk_entity(handle, NormalizedEntityType.DIMENSION, layer, geometry, common_props)
 
         if etype == "INSERT":

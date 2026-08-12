@@ -106,7 +106,7 @@ class TestChatSurvivesSweep(unittest.TestCase):
 
     def _fake_engine(self):
         engine_instance = mock.Mock()
-        engine_instance.query.return_value = {"answer": "42 rooms.", "sources": [], "model": "gpt-4o-mini"}
+        engine_instance.query.return_value = {"answer": "42 rooms.", "sources": [], "model": "command-a-03-2025"}
         engine_cls = mock.Mock(return_value=engine_instance)
         return mock.patch.dict(sys.modules, {"rag.engine": mock.Mock(RAGEngine=engine_cls)})
 

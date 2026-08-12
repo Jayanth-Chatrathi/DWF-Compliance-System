@@ -26,6 +26,13 @@ class KnowledgeRoom(KnowledgeElement):
     door_ids: List[str] = field(default_factory=list)
     window_ids: List[str] = field(default_factory=list)
     annotation_ids: List[str] = field(default_factory=list)
+    dimension_ids: List[str] = field(default_factory=list)
+    dimension_texts: List[str] = field(default_factory=list)
+    # VLM-derived label and confidence (None when VLM stage was not run or
+    # no match was found).  These annotate the room but never alter its
+    # geometry, area, or dimension values — those remain CAD-authoritative.
+    vlm_label: str | None = None
+    vlm_label_confidence: float = 0.0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -37,6 +44,10 @@ class KnowledgeRoom(KnowledgeElement):
             "door_ids": self.door_ids,
             "window_ids": self.window_ids,
             "annotation_ids": self.annotation_ids,
+            "dimension_ids": self.dimension_ids,
+            "dimension_texts": self.dimension_texts,
+            "vlm_label": self.vlm_label,
+            "vlm_label_confidence": round(self.vlm_label_confidence, 4),
             "provenance": self.provenance,
             "confidence": round(self.confidence, 4),
             "evidence": self.evidence,

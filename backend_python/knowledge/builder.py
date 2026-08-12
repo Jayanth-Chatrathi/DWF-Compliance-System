@@ -81,6 +81,15 @@ def build_knowledge_model(
     containment_by_room = {
         c.get("room_id"): (c.get("contains") or {}) for c in spatial.get("spatial_containment", [])
     }
+    dimensions_by_room: Dict[str, List[Dict[str, Any]]] = {}
+    for mapping in spatial.get("dimension_mappings", []):
+        if not isinstance(mapping, dict):
+            continue
+        room_id = str(mapping.get("room_id") or "")
+        dimension_id = str(mapping.get("dimension_id") or "")
+        wall_id = str(mapping.get("wall_id") or "")
+        if room_id and dimension_id and wall_id:
+            dimensions_by_room.setdefault(room_id, []).append(mapping)
 
     openings_by_wall: Dict[str, List[Dict[str, Any]]] = {}
     for opening in spatial.get("openings", []):
@@ -100,6 +109,20 @@ def build_knowledge_model(
         door_ids = [str(eid) for eid in contains.get("doors", [])]
         window_ids = [str(eid) for eid in contains.get("windows", [])]
         annotation_ids = [str(eid) for eid in contains.get("furniture", [])] + [str(eid) for eid in contains.get("symbols", [])]
+        dimension_mappings = sorted(
+            dimensions_by_room.get(room_id, []),
+            key=lambda mapping: (str(mapping.get("dimension_id")), str(mapping.get("wall_id"))),
+        )
+        mapped_dims = {str(mapping["dimension_id"]) for mapping in dimension_mappings}
+        room_dims = {str(did) for did in room.get("dimension_ids", [])}
+        dimension_ids = sorted(mapped_dims | room_dims)
+        # VLM-read dimension texts (directly from the drawing image) are the most
+        # accurate — prefer them over CAD coordinate-proximity guesses.
+        # Fall back to the text_anchor proximity result when VLM was disabled or
+        # didn't supply dimension values for this room.
+        vlm_dim_texts = room.get("vlm_dimension_texts") or []
+        cad_dim_texts = room.get("dimension_texts", [])
+        dimension_texts = vlm_dim_texts if vlm_dim_texts else cad_dim_texts
 
         # Reflects the room's actual weakest bordering wall (see
         # spatial/rooms.py detect_rooms()) rather than a flat constant - a
@@ -108,23 +131,47 @@ def build_knowledge_model(
         # and that difference should be visible, not hidden behind "0.85"
         # for every room regardless of how it was actually detected.
         room_confidence = float(room.get("confidence", 0.85))
-        evidence = ["closed_wall_boundary_detected", "phase17_room_detection"]
+
+        # VLM-derived label takes precedence over the bare internal id as the
+        # human-readable room name.  When the VLM stage was disabled or found no
+        # match, vlm_label is None and the room keeps its id as its name (same
+        # as before, no regression).
+        vlm_label = room.get("vlm_label") or None
+        vlm_label_confidence = float(room.get("vlm_label_confidence") or 0.0)
+        room_name = vlm_label if vlm_label else room_id
+
+        evidence = []
+        if room.get("source") == "vlm_fallback":
+            evidence.append("vlm_fallback_polygon")
+        else:
+            evidence.append("closed_wall_boundary_detected")
+        evidence.append("phase17_room_detection")
         if room_confidence < 0.6:
             evidence.append("low_confidence_geometry_fallback_wall_in_boundary")
+        if vlm_label:
+            evidence.append("vlm_label_matched")
 
         room_model = KnowledgeRoom(
             id=room_id,
-            name=room_id,
+            name=room_name,
             area=float(room.get("area", 0.0)),
             centroid=[float(c) for c in room.get("centroid", [0.0, 0.0])[:2]],
             wall_ids=sorted(boundary_ids),
             door_ids=sorted(door_ids),
             window_ids=sorted(window_ids),
             annotation_ids=sorted(annotation_ids),
+            dimension_ids=dimension_ids,
+            dimension_texts=dimension_texts,
+            vlm_label=vlm_label,
+            vlm_label_confidence=vlm_label_confidence,
             provenance={
                 "source_room": room_id,
                 "source_page": page_id,
                 "boundary_wall_ids": boundary_ids,
+                "dimension_mappings": dimension_mappings,
+                "vlm_label": vlm_label,
+                "vlm_label_confidence": vlm_label_confidence,
+                "vlm_area_text": room.get("vlm_area_text"),
             },
             confidence=room_confidence,
             evidence=evidence,
@@ -146,6 +193,7 @@ def build_knowledge_model(
                 "doors": list(room_model.door_ids),
                 "windows": list(room_model.window_ids),
                 "annotations": list(room_model.annotation_ids),
+                "dimensions": list(room_model.dimension_ids),
             }
         page_rooms = rooms_by_page[page_id]
         # Average of this page's own room confidences - a page where every
@@ -304,6 +352,40 @@ def build_knowledge_model(
             graph.add_edge(_edge_id("contains"), "CONTAINS", room_node_id, annotation_id)
             graph.add_edge(_edge_id("annotates"), "ANNOTATES", annotation_id, room_node_id)
 
+        for mapping in dimensions_by_room.get(room_id, []):
+            dimension_id = str(mapping["dimension_id"])
+            wall_id = str(mapping["wall_id"])
+            dimension_record = registry_entities.get(dimension_id, {})
+            _ensure_node(
+                dimension_id,
+                "Dimension",
+                str(dimension_record.get("original_id") or dimension_id),
+                {
+                    "page_id": page_id,
+                    "layer": dimension_record.get("layer"),
+                    "measurement": mapping.get("measurement"),
+                    "confidence": mapping.get("confidence"),
+                },
+            )
+            # A dimension belongs to one particular room only when its CAD
+            # reference geometry supports that claim; it is never assigned to
+            # the first room merely because it shares a page with it.
+            graph.add_edge(
+                _edge_id("annotates"),
+                "ANNOTATES",
+                dimension_id,
+                room_node_id,
+                {"confidence": mapping.get("confidence"), "distance": mapping.get("distance")},
+            )
+            _ensure_node(wall_id, "Wall", wall_id, {"page_id": page_id})
+            graph.add_edge(
+                _edge_id("measures"),
+                "MEASURES",
+                dimension_id,
+                wall_id,
+                {"measurement": mapping.get("measurement"), "confidence": mapping.get("confidence")},
+            )
+
     for opening in spatial.get("openings", []):
         if not isinstance(opening, dict):
             continue
@@ -367,34 +449,6 @@ def build_knowledge_model(
                 adjacent_pairs.add(pair)
                 graph.add_edge(_edge_id("adjacent"), "ADJACENT_TO", pair[0], pair[1], {"via_wall": wall_id})
 
-    dimensions_by_page: Dict[str, List[str]] = {}
-    for entity_id, raw in registry_entities.items():
-        etype = str(raw.get("entity_type") or "").upper()
-        if etype != "DIMENSION":
-            continue
-        page_id = str(raw.get("page") or "")
-        if not page_id:
-            continue
-        dimensions_by_page.setdefault(page_id, []).append(entity_id)
-
-    for page_id, dim_ids in dimensions_by_page.items():
-        page_node_id = f"page::{page_id}"
-        if not graph.get_node(page_node_id):
-            _ensure_node(page_node_id, "Page", page_id, {"page_id": page_id})
-            graph.add_edge(_edge_id("contains"), "CONTAINS", building_id, page_node_id)
-        for dim_id in sorted(set(dim_ids)):
-            raw = registry_entities.get(dim_id, {})
-            _ensure_node(
-                dim_id,
-                "Dimension",
-                str(raw.get("original_id") or dim_id),
-                {"page_id": page_id, "layer": raw.get("layer")},
-            )
-            graph.add_edge(_edge_id("contains"), "CONTAINS", page_node_id, dim_id)
-            rooms = [rid for rid, pid in room_to_page.items() if pid == page_id]
-            if rooms:
-                graph.add_edge(_edge_id("annotates"), "ANNOTATES", dim_id, sorted(rooms)[0])
-
     graph_payload = graph.to_dict()
     model_dict["knowledge_graph"] = graph_payload
 
@@ -437,5 +491,4 @@ def build_knowledge_graph(
         graph_output_path=output_path,
     )
     return dict(model.get("knowledge_graph") or {})
-
 

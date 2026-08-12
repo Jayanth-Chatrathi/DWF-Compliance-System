@@ -1,13 +1,13 @@
-"""OpenAI-powered answer generation from retrieved chunks."""
+"""Cohere-powered answer generation from retrieved chunks."""
 
 from __future__ import annotations
 
 import os
 from typing import Any, Dict, List, Optional
 
-from openai import OpenAI
+import cohere
 
-MODEL = "gpt-4o-mini"
+MODEL = os.getenv("COHERE_CHAT_MODEL", "command-a-03-2025")
 
 _SYSTEM = (
     "You are a CAD design assistant specialising in architectural building plans. "
@@ -78,7 +78,7 @@ def generate(
     retrieved_chunks: List[Dict[str, Any]],
     history: Optional[List[Dict[str, str]]] = None,
 ) -> str:
-    client = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
+    client = cohere.ClientV2(api_key=os.environ["COHERE_API_KEY"])
 
     context = "\n\n".join(
         f"[{c['chunk_type']}] {c['text']}" for c in retrieved_chunks
@@ -91,9 +91,12 @@ def generate(
             messages.append({"role": turn["role"], "content": turn["content"]})
     messages.append({"role": "user", "content": user_content})
 
-    response = client.chat.completions.create(
+    response = client.chat(
         model=MODEL,
         messages=messages,
         max_tokens=2048,
     )
-    return response.choices[0].message.content or ""
+    return "".join(
+        block.text for block in (response.message.content or [])
+        if getattr(block, "type", None) == "text" and getattr(block, "text", None)
+    )

@@ -19,7 +19,7 @@ class TestSpatialTopology(unittest.TestCase):
                     "page_id": "page_001",
                     "page_name": "Sheet-1",
                     "bounding_box": {"min_x": 0, "min_y": 0, "max_x": 2000, "max_y": 2000},
-                    "entity_counts": {"LINE": 5, "INSERT": 1, "POINT": 2},
+                    "entity_counts": {"LINE": 5, "INSERT": 1, "POINT": 2, "DIMENSION": 1},
                     "entities": [
                         {
                             "id": "wall1",
@@ -77,6 +77,17 @@ class TestSpatialTopology(unittest.TestCase):
                             "properties": {"semantic_type": "symbol"},
                             "source": {"original_layer": "A-SYMB"},
                         },
+                        {
+                            "id": "dim1",
+                            "primitive_type": "DIMENSION",
+                            "geometry": {
+                                "text_midpoint": [500, -120],
+                                "defpoint": [500, 0],
+                                "reference_points": [[400, 0], [600, 0]],
+                            },
+                            "properties": {"measurement": 1000.0},
+                            "source": {"original_layer": "DIM"},
+                        },
                     ],
                 }
             ],
@@ -119,6 +130,13 @@ class TestSpatialTopology(unittest.TestCase):
             self.assertIn("window1", containment["windows"])
             self.assertIn("furn1", containment["furniture"])
             self.assertIn("sym1", containment["symbols"])
+
+            self.assertEqual(model["summary"]["mapped_dimension_count"], 1)
+            dimension = model["dimension_mappings"][0]
+            self.assertEqual(dimension["dimension_id"], "dim1")
+            self.assertEqual(dimension["room_id"], "room_001")
+            self.assertEqual(dimension["wall_id"], "wall1")
+            self.assertEqual(dimension["measurement"], 1000.0)
 
 
 if __name__ == "__main__":

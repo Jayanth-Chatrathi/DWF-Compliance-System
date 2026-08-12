@@ -87,7 +87,7 @@ _LENGTH_POINT_KEYS = {
     "defpoint", "text_midpoint",
 }
 # Geometry dict keys that hold a list of [x, y, z] points.
-_LENGTH_POINT_LIST_KEYS = {"points", "vertices", "fit_points", "control_points", "boundary_points"}
+_LENGTH_POINT_LIST_KEYS = {"points", "vertices", "fit_points", "control_points", "boundary_points", "reference_points"}
 # Geometry dict keys that hold a single scalar length (not an angle, ratio, or count).
 _LENGTH_SCALAR_KEYS = {"radius", "height", "text_height", "char_height", "width"}
 
@@ -243,6 +243,10 @@ class AsposeDwgParser:
             # raw DWG coordinates from the start, since block expansion's transform is linear.
             for normalized_entity in result.entities:
                 normalized_entity.geometry = _scale_geometry(normalized_entity.geometry, unit_scale)
+                if normalized_entity.entity_type == NormalizedEntityType.DIMENSION:
+                    measurement = normalized_entity.properties.get("measurement")
+                    if isinstance(measurement, (int, float)) and not isinstance(measurement, bool):
+                        normalized_entity.properties["measurement"] = float(measurement) * unit_scale
             self._emit("Applied unit scale override", {"scale_to_mm": unit_scale, "entity_count": len(result.entities)})
 
         if self._write_semantic_output:
@@ -541,11 +545,27 @@ class AsposeDwgParser:
             from aspose.cad.fileformats.cad.cadobjects import CadDimensionBase
 
             dim = cast(CadDimensionBase, entity)
+            # A DIMENSION's rendered number is not ordinary text.  Keep both that
+            # measurement and the points its extension lines use so the spatial
+            # stage can attach it to a specific room boundary instead of merely
+            # knowing that the page happened to contain a dimension.
+            reference_points = [
+                _point_xyz(getattr(dim, name, None))
+                for name in (
+                    "first_point", "second_point", "extension_line1_point",
+                    "extension_line2_point", "definition_point2", "definition_point3",
+                )
+                if getattr(dim, name, None) is not None
+            ]
             geometry = {
                 "defpoint": _point_xyz(getattr(dim, "definition_point", None)),
                 "text_midpoint": _point_xyz(getattr(dim, "middle_text_location", None)),
                 "angle": float(getattr(dim, "text_rotation_angle", 0.0) or 0.0),
+                "reference_points": reference_points,
             }
+            measurement = getattr(dim, "actual_measurement", None)
+            if isinstance(measurement, (int, float)) and not isinstance(measurement, bool):
+                common_props["measurement"] = float(measurement)
             return self._mk_entity(handle, NormalizedEntityType.DIMENSION, layer, geometry, common_props)
 
         if type_name == "CadLeader":
@@ -1016,7 +1036,7 @@ def _transform_geometry(
 ) -> Dict[str, Any]:
     out: Dict[str, Any] = dict(geometry)
     keys_point = ["start", "end", "center", "insert", "position", "defpoint", "text_midpoint"]
-    keys_points = ["points", "fit_points", "control_points"]
+    keys_points = ["points", "fit_points", "control_points", "reference_points"]
 
     for key in keys_point:
         if key in out and isinstance(out[key], list):

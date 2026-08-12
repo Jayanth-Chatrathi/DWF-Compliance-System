@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .chunker import JobChunker
-from .embedder import OpenAIEmbedder
+from .embedder import CohereEmbedder
 from .store import WeaviateStore, get_client
 
 
@@ -21,7 +21,7 @@ class RAGIngester:
             return 0
 
         texts = [c.text for c in chunks]
-        vectors = OpenAIEmbedder().embed(texts)
+        vectors = CohereEmbedder().embed(texts)
 
         store = WeaviateStore(self.job_id)
         with get_client() as client:

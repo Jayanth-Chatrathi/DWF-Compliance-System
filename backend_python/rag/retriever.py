@@ -6,7 +6,7 @@ from typing import Any, Dict, List
 
 from weaviate.classes.query import Filter, MetadataQuery
 
-from .embedder import OpenAIEmbedder
+from .embedder import CohereEmbedder
 from .store import COLLECTION_NAME, get_client
 
 
@@ -60,7 +60,7 @@ class HybridRetriever:
         self.job_id = job_id
         self.top_k = top_k
         self.alpha = alpha  # 0 = pure BM25, 1 = pure vector
-        self._embedder = OpenAIEmbedder()
+        self._embedder = CohereEmbedder()
 
     def retrieve(self, question: str) -> List[Dict[str, Any]]:
         query_vector = self._embedder.embed_query(question)

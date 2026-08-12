@@ -1,27 +1,41 @@
-"""OpenAI embedding wrapper for RAG ingestion and query."""
+"""Cohere embedding wrapper for RAG ingestion and query."""
 
 from __future__ import annotations
 
 import os
 from typing import List
 
-from openai import OpenAI
+import cohere
 
-MODEL = "text-embedding-3-small"
+MODEL = os.getenv("COHERE_EMBED_MODEL", "embed-v4.0")
+_BATCH_SIZE = 96
 
 
-class OpenAIEmbedder:
+class CohereEmbedder:
     def __init__(self) -> None:
-        self._client = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
+        self._client = cohere.ClientV2(api_key=os.environ["COHERE_API_KEY"])
 
     def embed(self, texts: List[str]) -> List[List[float]]:
         """Embed a batch of document texts. Returns one vector per text."""
         if not texts:
             return []
-        response = self._client.embeddings.create(input=texts, model=MODEL)
-        return [item.embedding for item in response.data]
+        vectors: List[List[float]] = []
+        for start in range(0, len(texts), _BATCH_SIZE):
+            response = self._client.embed(
+                texts=texts[start : start + _BATCH_SIZE],
+                model=MODEL,
+                input_type="search_document",
+                embedding_types=["float"],
+            )
+            vectors.extend(response.embeddings.float)
+        return vectors
 
     def embed_query(self, text: str) -> List[float]:
         """Embed a single query string."""
-        response = self._client.embeddings.create(input=[text], model=MODEL)
-        return response.data[0].embedding
+        response = self._client.embed(
+            texts=[text],
+            model=MODEL,
+            input_type="search_query",
+            embedding_types=["float"],
+        )
+        return response.embeddings.float[0]

@@ -130,6 +130,138 @@ def detect_rooms(
     return rooms, room_polygons
 
 
+def apply_vlm_hints(
+    rooms: List[Dict[str, Any]],
+    room_polygons: Dict[str, List[List[float]]],
+    vlm_hints: List[Any],
+    entities: Sequence[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], Dict[str, List[List[float]]]]:
+    """Enrich or synthesise room data using VLM room hints.
+
+    Called from ``spatial/topology.py`` after ``detect_rooms()``.
+
+    Two modes:
+
+    * **Labelling mode** (geometry produced rooms): assigns ``vlm_label`` and
+      ``vlm_label_confidence`` to the closest matching room polygon.  All
+      geometric fields (area, boundary, centroid, dimension_ids) are untouched.
+
+    * **Synthesis mode** (geometry produced zero rooms): creates one synthetic
+      room dict per VLM hint, using the hint's polygon (a bbox rectangle when
+      no CAD polygon was available) as the boundary.  Synthetic rooms carry
+      ``"source": "vlm_fallback"`` so they are clearly distinguishable.
+
+    Parameters
+    ----------
+    rooms:
+        Output of ``detect_rooms()`` — may be empty.
+    room_polygons:
+        Polygon dict from ``detect_rooms()`` — may be empty.
+    vlm_hints:
+        List of ``VLMRoomHint`` objects from ``vlm.spatial_merger.merge_vlm_hints``.
+    entities:
+        All flattened CAD entities for the page (unused here; kept for API
+        symmetry with the merger).
+
+    Returns
+    -------
+    (rooms, room_polygons)
+        Updated copies.  Rooms are augmented with ``vlm_label``,
+        ``vlm_label_confidence``, and ``vlm_area_text`` where matched.
+    """
+    if not vlm_hints:
+        return rooms, room_polygons
+
+    rooms = [dict(r) for r in rooms]
+
+    if rooms:
+        # Labelling mode: assign VLM labels to the nearest existing room polygon
+        _annotate_rooms_with_vlm_labels(rooms, room_polygons, vlm_hints)
+    else:
+        # Synthesis mode: build rooms from VLM hints when geometry failed
+        rooms, room_polygons = _synthesise_rooms_from_hints(vlm_hints)
+
+    return rooms, room_polygons
+
+
+def _annotate_rooms_with_vlm_labels(
+    rooms: List[Dict[str, Any]],
+    room_polygons: Dict[str, List[List[float]]],
+    vlm_hints: List[Any],
+) -> None:
+    """Assign vlm_label to each existing room whose id matches a hint's room_id.
+
+    When multiple hints match the same room, the highest-confidence hint wins.
+    CAD geometry is never modified.
+    """
+    for hint in vlm_hints:
+        room_id = getattr(hint, "room_id", None)
+        if room_id is None:
+            continue
+        for room in rooms:
+            if str(room.get("id")) == room_id:
+                existing_conf = float(room.get("vlm_label_confidence") or 0.0)
+                if room.get("vlm_label") is None or hint.confidence > existing_conf:
+                    room["vlm_label"] = hint.label
+                    room["vlm_label_confidence"] = round(hint.confidence, 4)
+                    room["vlm_area_text"] = hint.area_text
+                    # VLM-sourced dimension strings override CAD proximity guesses
+                    vlm_dims = [
+                        t for t in [hint.width_text, hint.height_text] if t
+                    ]
+                    if vlm_dims:
+                        room["vlm_dimension_texts"] = vlm_dims
+                break
+
+
+def _synthesise_rooms_from_hints(
+    vlm_hints: List[Any],
+) -> Tuple[List[Dict[str, Any]], Dict[str, List[List[float]]]]:
+    """Create synthetic room dicts from VLM hints when detect_rooms() returned nothing.
+
+    Synthetic rooms carry ``"source": "vlm_fallback"`` to clearly distinguish
+    them from geometry-derived rooms.  All measurements must still come from
+    CAD text entities — the area stored here is a rough bbox estimate only and
+    is overridden by ``knowledge/builder.py`` if a matching text entity is found.
+    """
+    synth_rooms: List[Dict[str, Any]] = []
+    synth_polygons: Dict[str, List[List[float]]] = {}
+
+    for idx, hint in enumerate(vlm_hints):
+        room_id = f"vlm_room_{idx + 1:03d}"
+        poly = getattr(hint, "polygon", None) or []
+        centroid = getattr(hint, "centroid", [0.0, 0.0])
+
+        if poly:
+            xs = [float(p[0]) for p in poly]
+            ys = [float(p[1]) for p in poly]
+            area_mm2 = (max(xs) - min(xs)) * (max(ys) - min(ys))
+        else:
+            area_mm2 = 0.0
+
+        # VLM-sourced dimension strings: prefer width × height if the VLM
+        # reported them; otherwise leave empty for text_anchor to fill.
+        vlm_dims = [t for t in [getattr(hint, "width_text", None), getattr(hint, "height_text", None)] if t]
+        room: Dict[str, Any] = {
+            "id": room_id,
+            "boundary": [],  # no wall ids — VLM-only detection
+            "area": round(area_mm2, 6),
+            "centroid": centroid if isinstance(centroid, list) else list(centroid),
+            "page_id": getattr(hint, "page_id", None),
+            "confidence": round(hint.confidence, 4),
+            "source": "vlm_fallback",
+            "vlm_label": hint.label,
+            "vlm_label_confidence": round(hint.confidence, 4),
+            "vlm_area_text": hint.area_text,
+            "vlm_dimension_texts": vlm_dims,
+        }
+        synth_rooms.append(room)
+        if poly:
+            synth_polygons[room_id] = [[round(float(x), 6), round(float(y), 6)] for x, y in poly]
+
+    return synth_rooms, synth_polygons
+
+
 def _edge_endpoint_lookup(
     edges: Sequence[Dict[str, Any]],
 ) -> Dict[Tuple[Tuple[float, float], Tuple[float, float]], Dict[str, Any]]:
@@ -512,6 +644,137 @@ def detect_spatial_containment(
 
     containment.sort(key=lambda item: item["room_id"])
     return containment
+
+
+def detect_room_dimensions(
+    rooms: Sequence[Dict[str, Any]],
+    room_polygons: Dict[str, List[List[float]]],
+    wall_segments: Sequence[Dict[str, Any]],
+    entities: Sequence[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Map each drawn dimension to one room boundary, when geometry supports it.
+
+    Dimensions normally sit just outside the room they measure, so ordinary
+    point-in-polygon containment is insufficient.  Their text/definition and
+    extension-line reference points are compared only with the walls forming a
+    candidate room on the same drawing page.  The closest supported boundary
+    wins; ambiguous or unlocated dimensions are deliberately omitted rather
+    than assigned to an arbitrary room on that page.
+    """
+    segments_by_wall: Dict[str, List[Dict[str, Any]]] = {}
+    for segment in wall_segments:
+        wall_id = str(segment.get("entity_id") or segment.get("wall_id") or "")
+        if wall_id and segment.get("start") and segment.get("end"):
+            segments_by_wall.setdefault(wall_id, []).append(segment)
+
+    room_by_page: Dict[str, List[Dict[str, Any]]] = {}
+    for room in rooms:
+        if room.get("id") in room_polygons:
+            room_by_page.setdefault(str(room.get("page_id") or ""), []).append(room)
+
+    mappings: List[Dict[str, Any]] = []
+    for entity in entities:
+        if str(entity.get("primitive_type") or entity.get("type") or "").upper() != "DIMENSION":
+            continue
+        dimension_id = str(entity.get("id") or entity.get("entity_id") or "")
+        if not dimension_id:
+            continue
+        anchors = _dimension_anchor_points(entity)
+        if not anchors:
+            continue
+
+        candidates: List[Dict[str, Any]] = []
+        page_rooms = room_by_page.get(str(entity.get("page_id") or ""), [])
+        for room in page_rooms:
+            room_id = str(room["id"])
+            polygon = room_polygons[room_id]
+            threshold = _dimension_room_threshold(polygon)
+            boundary_walls = [str(wall_id) for wall_id in room.get("boundary", [])]
+            for wall_id in boundary_walls:
+                for segment in segments_by_wall.get(wall_id, []):
+                    start = segment["start"]
+                    end = segment["end"]
+                    distance = min(
+                        _point_to_segment_distance(anchor, (float(start[0]), float(start[1])), (float(end[0]), float(end[1])))
+                        for anchor in anchors
+                    )
+                    inside = any(_point_in_polygon(anchor, polygon) for anchor in anchors)
+                    # A dimension placed within the room is valid even if its text is
+                    # far from the boundary; an external dimension must be close
+                    # enough to a boundary to establish ownership.
+                    if not inside and distance > threshold:
+                        continue
+                    candidate = {
+                        "dimension_id": dimension_id,
+                        "room_id": room_id,
+                        "wall_id": wall_id,
+                        "distance": distance,
+                        "threshold": threshold,
+                        "inside": inside,
+                    }
+                    candidates.append(candidate)
+
+        if not candidates:
+            continue
+        candidates.sort(key=lambda candidate: (candidate["distance"], candidate["room_id"], candidate["wall_id"]))
+        best = candidates[0]
+        # A shared wall can be equally near two rooms.  Do not manufacture an
+        # owner in that case: this mapping is evidence, not a nearest-neighbour
+        # guess.  A later label or user review can resolve it.
+        ambiguity_tolerance = max(1.0, best["threshold"] * 0.05)
+        if any(
+            candidate["room_id"] != best["room_id"]
+            and candidate["distance"] <= best["distance"] + ambiguity_tolerance
+            for candidate in candidates[1:]
+        ):
+            continue
+        properties = entity.get("properties") or {}
+        measurement = properties.get("measurement")
+        confidence = 0.95 if best["distance"] <= 1e-3 else max(0.55, 1.0 - best["distance"] / (best["threshold"] * 2.0))
+        mappings.append(
+            {
+                "dimension_id": dimension_id,
+                "room_id": best["room_id"],
+                "wall_id": best["wall_id"],
+                "measurement": float(measurement) if isinstance(measurement, (int, float)) and not isinstance(measurement, bool) else None,
+                "distance": round(float(best["distance"]), 6),
+                "confidence": round(confidence, 4),
+                "evidence": [
+                    "same_page_as_room",
+                    "dimension_reference_near_room_boundary",
+                    "dimension_reference_inside_room" if best["inside"] else "dimension_reference_outside_room",
+                ],
+            }
+        )
+
+    return sorted(mappings, key=lambda item: (item["room_id"], item["dimension_id"], item["wall_id"]))
+
+
+def _dimension_anchor_points(entity: Dict[str, Any]) -> List[Tuple[float, float]]:
+    geometry = entity.get("geometry") or {}
+    values: List[Any] = [geometry.get("text_midpoint"), geometry.get("defpoint")]
+    values.extend(geometry.get("reference_points") or [])
+    points = [
+        (float(point[0]), float(point[1]))
+        for point in values
+        if isinstance(point, (list, tuple)) and len(point) >= 2
+    ]
+    # The parser uses [0, 0, 0] as an unavailable CAD point sentinel.  It is
+    # not useful evidence by itself and otherwise attaches many unknown
+    # dimensions to whichever room happens to be nearest the drawing origin.
+    if points and all(x == 0.0 and y == 0.0 for x, y in points):
+        return []
+    return points
+
+
+def _dimension_room_threshold(polygon: Sequence[Sequence[float]]) -> float:
+    xs = [float(point[0]) for point in polygon]
+    ys = [float(point[1]) for point in polygon]
+    diagonal = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
+    # Dimensions often sit outside a wall.  This scale-relative guard accepts
+    # normal annotation offsets while preventing a dimension from crossing an
+    # entire floor plan and claiming an unrelated room.
+    return max(250.0, min(3000.0, diagonal * 0.35))
 
 
 def _entity_category(entity: Dict[str, Any]) -> str:

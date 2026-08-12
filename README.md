@@ -61,7 +61,7 @@ UI available at http://localhost:3000 | API docs at http://localhost:8000/docs
 - **Reproducibility Tools**: Built-in comparison and validation tooling
 - **Knowledge Graphs**: Entity relationships (connected, intersecting, parallel, perpendicular, near, overlaps, contains)
 - **RAG Chatbot**: Ask natural-language questions about an ingested design, with cited sources
-  (Weaviate + OpenAI) — see `GET /rag/status/{job_id}` and `POST /chat/{job_id}`
+  (Weaviate + Cohere) — see `GET /rag/status/{job_id}` and `POST /chat/{job_id}`
 
 ## Deterministic Processing
 

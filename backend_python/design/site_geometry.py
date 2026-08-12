@@ -91,7 +91,7 @@ _ENCROACHMENT_EPSILON_MM = 1.0
 # Tenancy labels that name the storey they are drawn on, used to put a floor name to a plan view
 # (the floor-plan titles themselves are unplaced -- see depiction.infer_view_floors).
 _FLOOR_MARKERS = {
-    "SHOP-": "ground",
+    "SHOP-": "roof",
     "MEZZANINE-": "mezzanine",
     "FLAT-": "first",
     "APARTMENT-": "first",

@@ -696,6 +696,10 @@ def _run_pipeline(job_id: str) -> None:
             # knowledge models, etc.) are unaffected; compliance_report.json is simply not
             # generated for now.
             skip_compliance=True,
+            # relation_graph.json is a diagnostic download only.  Building it
+            # compares every extracted entity and can become millions of edges;
+            # spatial/room/knowledge construction does not consume it.
+            build_relation_graph=False,
         )
 
         errors = report.get("errors", [])

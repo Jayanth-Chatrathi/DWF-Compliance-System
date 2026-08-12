@@ -60,6 +60,7 @@ class JobChunker:
         chunks.extend(self._chunk_cad_model())
         chunks.extend(self._units_chunk())
         chunks.extend(self._chunk_spatial_model())
+        chunks.extend(self._chunk_room_spatial())
         return chunks
 
     # ── helpers ───────────────────────────────────────────────────────────────
@@ -149,6 +150,7 @@ class JobChunker:
 
     def _room_chunk(self, room: Dict[str, Any], page_id: str, adjacency: Dict[str, List[str]]) -> Chunk:
         rid = str(room.get("id") or "unknown")
+        name = str(room.get("name") or rid)
         area_mm2 = float(room.get("area") or 0)
         area_m2 = area_mm2 / 1_000_000
         centroid = room.get("centroid") or [0.0, 0.0]
@@ -157,9 +159,10 @@ class JobChunker:
         wall_ids = room.get("wall_ids") or []
         door_ids = room.get("door_ids") or []
         window_ids = room.get("window_ids") or []
+        dim_texts = room.get("dimension_texts") or []
         adjacent = list(dict.fromkeys(adjacency.get(rid, [])))
 
-        parts = [f"Room {rid} on page {page_id}:"]
+        parts = [f"Room {name} (id: {rid}) on page {page_id}:"]
         if area_mm2 > 0:
             parts.append(f"floor area {area_mm2:.0f} mm² ({area_m2:.2f} m²),")
         parts.append(f"centroid at ({cx:.1f}, {cy:.1f}) mm.")
@@ -980,3 +983,71 @@ class JobChunker:
             ),
             metadata=self._meta("spatial_summary"),
         )]
+
+    def _chunk_room_spatial(self) -> List[Chunk]:
+        """One chunk per detected room from room_spatial.json.
+
+        Each chunk carries a room's label, floor, level datum, and its
+        authoritative dimensions (extracted directly from DIMENSION entities
+        by the room_enricher, not inferred from polygon geometry).
+        """
+        data = self._load("room_spatial.json")
+        if not data:
+            return []
+        rooms = data.get("rooms") or []
+        if not rooms:
+            return []
+
+        chunks: List[Chunk] = []
+        for room in rooms:
+            label = room.get("label") or "unnamed"
+            floor = room.get("floor") or ""
+            level = room.get("level") or ""
+            dims = room.get("dimensions") or {}
+            all_dims = room.get("all_dimensions_m") or []
+            room_id = room.get("id") or ""
+            width_m = dims.get("width_m")
+            depth_m = dims.get("depth_m")
+            area_sqm = room.get("area_sqm")
+
+            if width_m and depth_m:
+                dim_sentence = f"{width_m:.2f} m (width) x {depth_m:.2f} m (depth)"
+            else:
+                dim_sentence = "unknown"
+
+            area_clause = f"\nPre-calculated Area: {area_sqm:.2f} sqm." if area_sqm else ""
+
+            sub_dims = [
+                v for v in all_dims
+                if v not in [width_m, depth_m] and v <= 10.0
+            ][:4]
+            other_dims = ""
+            if sub_dims:
+                other_dims = (
+                    f"\nOther nearby dimension annotations: "
+                    f"{', '.join(f'{v:.2f} m' for v in sub_dims)}."
+                )
+
+            floor_clause = f"  |  Floor: {floor}" if floor else ""
+            level_clause = f"  |  Level: {level}" if level else ""
+
+            text = (
+                f"Room: {label}{floor_clause}{level_clause}\n"
+                f"Dimensions (authoritative, from CAD dimension annotations): {dim_sentence}."
+                f"{area_clause}{other_dims}\n"
+                f"Note: Use ONLY these values when answering questions about the size of {label}. "
+                f"Do NOT use polygon-area estimates from other sources for this room."
+            )
+
+            chunks.append(Chunk(
+                text=text,
+                metadata=self._meta(
+                    "room",
+                    entity_id=room_id,
+                    page_id="page_001",
+                    status=label,
+                ),
+            ))
+
+        return chunks
+

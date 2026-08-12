@@ -151,6 +151,16 @@ class TestKnowledgeBuilder(unittest.TestCase):
                     },
                 }
             ],
+            "dimension_mappings": [
+                {
+                    "dimension_id": "dim1",
+                    "room_id": "room_001",
+                    "wall_id": "wall1",
+                    "measurement": 10.0,
+                    "distance": 0.0,
+                    "confidence": 0.95,
+                }
+            ],
             "summary": {
                 "wall_node_count": 4,
                 "wall_edge_count": 4,
@@ -188,6 +198,7 @@ class TestKnowledgeBuilder(unittest.TestCase):
             self.assertEqual(len(room["door_ids"]), 1)
             self.assertEqual(len(room["window_ids"]), 1)
             self.assertEqual(len(room["annotation_ids"]), 1)
+            self.assertEqual(room["dimension_ids"], ["dim1"])
 
             self.assertIn("knowledge_graph", model)
             kg = model["knowledge_graph"]
@@ -196,6 +207,8 @@ class TestKnowledgeBuilder(unittest.TestCase):
             self.assertIn("stats", kg)
             self.assertGreater(kg["stats"]["node_count"], 0)
             self.assertGreater(kg["stats"]["edge_count"], 0)
+            dimension_edges = [edge for edge in kg["edges"] if edge["source"] == "dim1"]
+            self.assertEqual({edge["type"] for edge in dimension_edges}, {"ANNOTATES", "MEASURES"})
 
             self.assertTrue((root / "knowledge_graph.json").exists())
 
